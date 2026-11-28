@@ -10,7 +10,7 @@ const formatSriLankaPhone = (phone) => {
 
 const sendTextLkSMS = async (recipients, message) => {
   const apiToken = process.env.TEXTLK_API_TOKEN;
-  const senderId = process.env.TEXTLK_SENDER_ID || 'TextLKDemo';
+  const senderId = (process.env.TEXTLK_SENDER_ID || 'SSR POS').trim();
 
   if (!apiToken) {
     throw new Error('TEXTLK_API_TOKEN is missing in environment variables');
