@@ -35,13 +35,18 @@ const Login = () => {
         }
       }
 
-      if (email.includes('@')) {
-        const defaultUser = {
-          shopName: "Dinuka's Family Restaurant & Dine",
-          email: email,
-          phone: "0712345678",
-          hasSelectedPlan: false
-        };
+  if (email.includes('@')) {
+  const derivedName = email.split('@')[0].replace(/[._-]+/g, ' ').trim();
+  const formattedName = derivedName
+    ? derivedName.replace(/\b\w/g, (c) => c.toUpperCase())
+    : 'My Shop';
+
+  const defaultUser = {
+    shopName: formattedName,
+    email: email,
+    phone: "0712345678",
+    hasSelectedPlan: false
+  };
         localStorage.setItem('user', JSON.stringify(defaultUser));
         localStorage.setItem('token', 'ssr-token-secured-999');
         window.location.href = '/subscription-plans';
