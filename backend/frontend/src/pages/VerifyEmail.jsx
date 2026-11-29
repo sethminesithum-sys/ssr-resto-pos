@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { ShieldCheck, Mail, ArrowRight, AlertCircle, CheckCircle2 } from 'lucide-react';
+
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+
 export default function VerifyEmail() {
     const navigate = useNavigate();
     const location = useLocation();
@@ -29,26 +31,38 @@ export default function VerifyEmail() {
                     localStorage.setItem('token', response.data.token);
                 }
 
-                // 🚀 Get user from localStorage or create user state to update trial/plan status
                 const storedUser = localStorage.getItem('user');
                 let userData = storedUser ? JSON.parse(storedUser) : { email };
 
-                // Update plan selection status based on backend response (Promo code / 7-Day trial)
-                userData.hasSelectedPlan = response.data.hasSelectedPlan || false;
-                userData.isTrial = response.data.isTrial || false;
-                if (userData.isTrial) {
+                const hasSelectedPlan = Boolean(response.data.hasSelectedPlan);
+                const isTrial = Boolean(response.data.isTrial);
+
+                userData.hasSelectedPlan = hasSelectedPlan;
+                userData.isTrial = isTrial;
+                if (isTrial) {
                     userData.selectedPlan = '7-Day Trial';
+                    userData.daysRemaining = response.data.daysRemaining ?? null;
                 }
                 localStorage.setItem('user', JSON.stringify(userData));
 
+                localStorage.setItem(
+                    'trialStatus',
+                    JSON.stringify({
+                        isTrial,
+                        hasSelectedPlan,
+                        isTrialExpired: Boolean(response.data.isTrialExpired),
+                        locked: Boolean(response.data.locked),
+                        daysRemaining: response.data.daysRemaining ?? null
+                    })
+                );
+
                 setSuccess(response.data.message || 'Email verified successfully!');
-                
-                // 🚀 ඩෑශ්බෝර්ඩ් එකට හෝ සබ්ස්ක්‍රිප්ෂන් ප්ලෑන් එකට නිවැරදිව යැවීම
+
                 setTimeout(() => {
-                    if (userData.hasSelectedPlan) {
-                        navigate('/dashboard'); // Promo code දුන්න නම් කෙළින්ම ඩෑශ්බෝර්ඩ් එකට!
+                    if (hasSelectedPlan || isTrial) {
+                        navigate('/');
                     } else {
-                        navigate('/subscription-plans'); // නැත්නම් ප්ලෑන් පේජ් එකට
+                        navigate('/subscription');
                     }
                 }, 1500);
             } else {

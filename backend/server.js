@@ -16,34 +16,30 @@ mongoose.connect(MONGO_URI)
   .then(() => console.log('🔥 MongoDB Connected Successfully!'))
   .catch(err => console.error('❌ DB Connection Error:', err.message));
 
-async function sendOtpViaResend({ to, subject, html }) {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) {
-    throw new Error("RESEND_API_KEY is missing");
-  }
+// Gmail SMTP Transporter (Works for ANY shop email without domain purchase)
+const gmailTransporter = (process.env.GMAIL_USER && process.env.GMAIL_PASS)
+  ? nodemailer.createTransport({
+      service: 'gmail',
+      auth: {
+        user: process.env.GMAIL_USER,
+        pass: process.env.GMAIL_PASS.replace(/\s+/g, '')
+      }
+    })
+  : null;
 
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      from: "SSR Resto POS <onboarding@resend.dev>",
-      to: [to],
-      subject,
-      html,
-    }),
+async function sendEmailViaGmail({ to, subject, html }) {
+  if (!gmailTransporter) {
+    throw new Error('GMAIL_USER or GMAIL_PASS is missing in .env');
+  }
+  return await gmailTransporter.sendMail({
+    from: `"SSR Resto POS" <${process.env.GMAIL_USER}>`,
+    to,
+    subject,
+    html
   });
-
-  const data = await response.json();
-  if (!response.ok) {
-    throw new Error(data.message || "Failed to send email via Resend");
-  }
-  return data;
 }
 
-// Store OTP temporarily in memory for secure verification
+// Store OTP temporarily in memory for backward-compatible verification
 const otpStorage = {};
 
 // 🚀 Valid 20 Promo Codes for 7-Day Free Trial (SSR2026-1 to SSR2026-20)
@@ -75,10 +71,132 @@ const ComplaintSchema = new mongoose.Schema({
 });
 const Complaint = mongoose.model('Complaint', ComplaintSchema);
 
+// =========================================================================
+// 🔒 SAFE ADDITIVE: 7-Day Trial & Promo Code Expiry Helper & Routes
+// (Existing routes & live shops remain untouched unless explicitly guarded)
+// =========================================================================
+
+function evaluateRestaurantAccess(resto) {
+  if (!resto) {
+    return {
+      found: false,
+      locked: false,
+      isTrialExpired: false,
+      daysRemaining: 0,
+      reason: 'NOT_FOUND'
+    };
+  }
+
+  // Admin manually blocked account
+  if (resto.is_active === false) {
+    return {
+      found: true,
+      locked: true,
+      isTrialExpired: false,
+      daysRemaining: 0,
+      reason: 'ACCOUNT_INACTIVE'
+    };
+  }
+
+  // Check 7-Day Trial / Promo Trial expiry safely
+  if (resto.isTrial && resto.trialExpireDate) {
+    const now = Date.now();
+    const expireTime = new Date(resto.trialExpireDate).getTime();
+    const diffMs = expireTime - now;
+    const daysRemaining = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+
+    if (diffMs <= 0) {
+      return {
+        found: true,
+        locked: true,
+        isTrialExpired: true,
+        daysRemaining: 0,
+        trialExpireDate: resto.trialExpireDate,
+        reason: 'TRIAL_EXPIRED'
+      };
+    }
+
+    return {
+      found: true,
+      locked: false,
+      isTrialExpired: false,
+      daysRemaining,
+      trialExpireDate: resto.trialExpireDate,
+      reason: 'ACTIVE_TRIAL'
+    };
+  }
+
+  // Non-trial / existing accounts remain unlocked by default for live safety
+  return {
+    found: true,
+    locked: false,
+    isTrialExpired: false,
+    daysRemaining: null,
+    reason: 'STANDARD_ACCESS'
+  };
+}
+
+// Optional middleware to attach ONLY to routes you want to lock on trial expiry
+const enforceTrialLock = async (req, res, next) => {
+  try {
+    const email = req.body?.email || req.query?.email || req.headers['x-user-email'];
+    const id = req.body?.restaurantId || req.query?.restaurantId || req.headers['x-restaurant-id'];
+
+    if (!email && !id) {
+      return next(); // Do not block legacy calls that don't pass identifier
+    }
+
+    const resto = id
+      ? await Restaurant.findById(id)
+      : await Restaurant.findOne({ email: String(email).trim() });
+
+    const status = evaluateRestaurantAccess(resto);
+    if (status.locked) {
+      return res.status(403).json({
+        success: false,
+        locked: true,
+        isTrialExpired: status.isTrialExpired,
+        reason: status.reason,
+        message: 'Your 7-day trial has expired. Please select a subscription plan to continue.'
+      });
+    }
+
+    req.trialStatus = status;
+    return next();
+  } catch (err) {
+    console.error('Trial lock middleware error (non-blocking fallback):', err.message);
+    return next();
+  }
+};
+
+// Check trial / subscription status for frontend lock screen & banner
+app.post('/api/trial-status', async (req, res) => {
+  try {
+    const { email, restaurantId } = req.body || {};
+    if (!email && !restaurantId) {
+      return res.status(400).json({ success: false, error: 'email or restaurantId is required' });
+    }
+
+    const resto = restaurantId
+      ? await Restaurant.findById(restaurantId)
+      : await Restaurant.findOne({ email: String(email).trim() });
+
+    const status = evaluateRestaurantAccess(resto);
+    return res.status(200).json({
+      success: true,
+      ...status,
+      plan: resto?.plan || null,
+      hasSelectedPlan: Boolean(resto?.hasSelectedPlan)
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // 🚀 Text.lk SMS Routes (/api/sms/bill & /api/sms/broadcast)
 app.use('/api/sms', smsRoutes);
 
-// 🚀 1. Register API Route (Nodemailer 6-Digit OTP, Promo Code & Trial Support)
+// 🚀 1. Register API Route (Gmail SMTP + Direct Access Without OTP Block + Trial Support)
 app.post('/api/register', async (req, res) => {
   try {
     const { name, email, password, promoCode, plan, shopName, phone } = req.body;
@@ -94,7 +212,12 @@ app.post('/api/register', async (req, res) => {
     }
 
     // Check if valid promo code is provided for 7-day trial
-    const isTrialPromo = promoCode && (VALID_PROMO_CODES.includes(promoCode.toUpperCase()) || promoCode.toUpperCase() === 'SSR2026' || promoCode.toUpperCase().startsWith('SSR-PROMO'));
+    const isTrialPromo = Boolean(
+      promoCode &&
+      (VALID_PROMO_CODES.includes(promoCode.toUpperCase()) ||
+        promoCode.toUpperCase() === 'SSR2026' ||
+        promoCode.toUpperCase().startsWith('SSR-PROMO'))
+    );
 
     const newResto = new Restaurant({
       name,
@@ -111,46 +234,53 @@ app.post('/api/register', async (req, res) => {
 
     await newResto.save();
 
-    // Generate 6-digit random OTP for verification
+    // Generate 6-digit random OTP (kept for optional verification compatibility)
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
     otpStorage[email] = otp;
 
-    // Send Welcome / OTP Email via Nodemailer
-    if (process.env.GMAIL_USER && process.env.GMAIL_PASS) {
-      const mailOptions = {
-        from: process.env.GMAIL_USER,
+    // Send Welcome Email via Gmail Nodemailer (Non-blocking: registration succeeds even if mail is delayed)
+    if (gmailTransporter) {
+      sendEmailViaGmail({
         to: email,
-        subject: 'Welcome to SSR Resto POS - Verify Your Account',
+        subject: 'Welcome to SSR Resto POS - Account Activated',
         html: `
           <div style="font-family: Arial, sans-serif; padding: 20px; background: #0f172a; color: #fff; border-radius: 10px;">
             <h2 style="color: #f97316;">Welcome to SSR Cloud POS!</h2>
             <p>Hello ${name},</p>
-            <p>Thank you for registering with SSR Cloud POS Platform. Your verification code is:</p>
-            <h1 style="background: #1e293b; color: #f97316; padding: 10px 20px; display: inline-block; border-radius: 8px; letter-spacing: 5px;">${otp}</h1>
+            <p>Your shop <strong>${newResto.shopName}</strong> has been registered on SSR Cloud POS.</p>
             ${isTrialPromo ? '<p style="color: #10b981; font-weight: bold;">🎁 7-Day Free Trial Promo Code Applied Successfully!</p>' : ''}
-            <p>Please enter this code in the verification screen to proceed.</p>
+            <p style="color: #94a3b8; font-size: 13px;">Reference Code: ${otp}</p>
             <p>Best Regards,<br>SSR Team</p>
           </div>
         `
-      };
-      
-     try {
-  const info = await sendOtpViaResend({
-    to: mailOptions.to,
-    subject: mailOptions.subject,
-    html: mailOptions.html,
-  });
-  console.log("Email sent:", info.id || info);
-} catch (error) {
-  console.error("Email send error:", error.message || error);
-}
+      })
+        .then(info => console.log('Gmail Welcome Email sent:', info.messageId))
+        .catch(error => console.error('Gmail send warning (non-blocking):', error.message || error));
     }
+
+    const trialState = evaluateRestaurantAccess(newResto);
 
     res.status(200).json({ 
       success: true, 
-      message: 'Registration successful and verification email triggered!',
+      message: 'Registration successful! Account ready.',
+      token: 'ssr-token-secured-999',
+      skipOtp: true,
       isTrial: isTrialPromo,
-      hasSelectedPlan: isTrialPromo
+      hasSelectedPlan: isTrialPromo,
+      isTrialExpired: trialState.isTrialExpired,
+      locked: trialState.locked,
+      daysRemaining: trialState.daysRemaining,
+      user: {
+        id: newResto._id,
+        name: newResto.name,
+        shopName: newResto.shopName,
+        email: newResto.email,
+        phone: newResto.phone,
+        plan: newResto.plan,
+        isTrial: newResto.isTrial,
+        hasSelectedPlan: newResto.hasSelectedPlan,
+        trialExpireDate: newResto.trialExpireDate
+      }
     });
   } catch (err) {
     console.error('Registration API Error:', err);
@@ -158,7 +288,7 @@ app.post('/api/register', async (req, res) => {
   }
 });
 
-// 🚀 2. Verify OTP API Route
+// 🚀 2. Verify OTP API Route (Kept intact for backward compatibility)
 app.post('/api/verify-otp', async (req, res) => {
   try {
     const { email, otp } = req.body;
@@ -171,13 +301,17 @@ app.post('/api/verify-otp', async (req, res) => {
       delete otpStorage[email]; // clear OTP after successful verification
       
       const resto = await Restaurant.findOne({ email });
+      const trialState = evaluateRestaurantAccess(resto);
 
       return res.status(200).json({ 
         success: true, 
         message: 'Email verified successfully!',
         token: 'ssr-token-secured-999',
         hasSelectedPlan: resto ? resto.hasSelectedPlan : false,
-        isTrial: resto ? resto.isTrial : false
+        isTrial: resto ? resto.isTrial : false,
+        isTrialExpired: trialState.isTrialExpired,
+        locked: trialState.locked,
+        daysRemaining: trialState.daysRemaining
       });
     } else {
       return res.status(400).json({ success: false, error: 'Invalid or expired verification code!' });

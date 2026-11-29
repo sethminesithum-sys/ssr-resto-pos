@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Store, Mail, Lock, User, Phone, ArrowRight, AlertCircle } from 'lucide-react';
+
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+
 const Register = () => {
   const navigate = useNavigate();
   const [formData, setFormData] = useState({
@@ -26,10 +28,12 @@ const Register = () => {
       return;
     }
 
+    const trimmedPromo = formData.promoCode.trim().toUpperCase();
+    const hasPromoCode = Boolean(trimmedPromo);
+
     try {
       setLoading(true);
 
-      // 🚀 බෑක්-එන්ඩ් එකේ /api/register එන්ඩ්පොයින්ට් එකට ඩේටා යැවීම (මෙතනින් තමයි Nodemailer එකෙන් ඊමේල් එක යවන්නේ)
       const response = await fetch(`${API_URL}/api/register`, {
         method: 'POST',
         headers: {
@@ -37,10 +41,13 @@ const Register = () => {
         },
         body: JSON.stringify({
           name: formData.ownerName,
+          shopName: formData.shopName,
+          businessType: formData.businessType,
           email: formData.email,
+          phone: formData.phone,
           password: formData.password,
-          promoCode: formData.promoCode,
-          plan: 'Starter'
+          promoCode: trimmedPromo,
+          plan: hasPromoCode ? '7-Day Trial' : 'None'
         }),
       });
 
@@ -48,11 +55,51 @@ const Register = () => {
       setLoading(false);
 
       if (response.ok && data.success) {
-        // Temp details localStorage එකේ තබා ගැනීම
-        localStorage.setItem('user', JSON.stringify(formData));
+        if (data.token) {
+          localStorage.setItem('token', data.token);
+        }
 
-        // 🚀 ඊමේල් එකට OTP යැවීම සාර්ථක නම් Verify Email පේජ් එකට යැවීම
-        navigate('/verify-email', { state: { email: formData.email } });
+        const isTrialActive = hasPromoCode || Boolean(data.isTrial);
+
+        const userPayload = {
+          ...(data.user || {}),
+          ownerName: formData.ownerName,
+          name: data.user?.name || formData.ownerName,
+          shopName: data.user?.shopName || formData.shopName,
+          businessType: formData.businessType,
+          email: data.user?.email || formData.email,
+          phone: data.user?.phone || formData.phone,
+          promoCode: trimmedPromo || null,
+          hasPromoCode,
+          isTrial: isTrialActive,
+          hasSelectedPlan: Boolean(data.hasSelectedPlan),
+          daysRemaining: data.daysRemaining ?? (isTrialActive ? 7 : 0)
+        };
+
+        localStorage.setItem('user', JSON.stringify(userPayload));
+        localStorage.setItem('userEmail', userPayload.email);
+        localStorage.setItem('ssr_has_promo', hasPromoCode ? 'true' : 'false');
+        localStorage.setItem(
+          'trialStatus',
+          JSON.stringify({
+            isTrial: isTrialActive,
+            hasPromoCode,
+            hasSelectedPlan: Boolean(data.hasSelectedPlan),
+            isTrialExpired: Boolean(data.isTrialExpired),
+            locked: Boolean(data.locked),
+            daysRemaining: data.daysRemaining ?? (isTrialActive ? 7 : 0)
+          })
+        );
+
+        // Promo code තිබුණත් නැතත් — Register වුණාට පස්සේ කෙළින්ම Login page එකට යනවා
+        navigate('/login', {
+          replace: true,
+          state: {
+            email: formData.email,
+            hasPromoCode,
+            registered: true
+          }
+        });
       } else {
         setErrorMsg(data.error || 'Registration failed. Please try again.');
       }
@@ -171,7 +218,7 @@ const Register = () => {
             disabled={loading}
             className="w-full bg-orange-600 hover:bg-orange-500 text-white font-bold py-3.5 rounded-xl flex items-center justify-center space-x-2 transition-all shadow-lg shadow-orange-600/30 hover:scale-[1.02] active:scale-[0.98] mt-2 disabled:opacity-50"
           >
-            <span>{loading ? 'Processing...' : 'Register & Verify Email'}</span>
+            <span>{loading ? 'Processing...' : 'Create Account & Continue'}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </form>
