@@ -1,8 +1,11 @@
 
 const mongoose = require('mongoose');
 
-const EDUCATION_DB_URI =
-  'mongodb://127.0.0.1:27017/ssr_education_dev';
+const EDUCATION_DB_URI = process.env.EDUCATION_DB_URI;
+
+if (!EDUCATION_DB_URI) {
+  throw new Error('EDUCATION_DB_URI is not configured');
+}
 
 async function connectEducationDB() {
   const connection = mongoose.createConnection(

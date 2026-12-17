@@ -5,30 +5,60 @@ import {
 } from 'lucide-react';
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 const AdminPanel = () => {
-  // 🚀 Admin Authentication State
-  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(() => {
-    return localStorage.getItem('adminAuth') === 'true';
-  });
-  const [usernameInput, setUsernameInput] = useState('');
-  const [passwordInput, setPasswordInput] = useState('');
-  const [loginError, setLoginError] = useState('');
+// Secure Admin Authentication
+const [adminToken, setAdminToken] = useState('');
 
-  const handleAdminLogin = (e) => {
+const [isAdminAuthenticated, setIsAdminAuthenticated] =
+    useState(false);
+
+const [usernameInput, setUsernameInput] = useState('');
+const [passwordInput, setPasswordInput] = useState('');
+const [loginError, setLoginError] = useState('');
+
+const handleAdminLogin = async (e) => {
     e.preventDefault();
     setLoginError('');
 
-    if (usernameInput === 'SABHA' && passwordInput === 'QWer12@*') {
-      localStorage.setItem('adminAuth', 'true');
-      setIsAdminAuthenticated(true);
-    } else {
-      setLoginError('Invalid Admin Username or Password!');
-    }
-  };
+    try {
+        const response = await fetch(
+            `${API_URL}/api/admin/login`,
+            {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    username: usernameInput.trim(),
+                    password: passwordInput
+                })
+            }
+        );
 
-  const handleAdminLogout = () => {
+        const data = await response.json();
+
+        if (response.ok && data.success && data.token) {
+            localStorage.removeItem('adminAuth');
+            setAdminToken(data.token);
+            setIsAdminAuthenticated(true);
+        } else {
+            setLoginError(
+                data.error || 'Admin login failed'
+            );
+        }
+    } catch (error) {
+        setLoginError('Unable to connect to server');
+    } finally {
+        setPasswordInput('');
+    }
+};
+
+const handleAdminLogout = () => {
     localStorage.removeItem('adminAuth');
+    setAdminToken('');
     setIsAdminAuthenticated(false);
-  };
+    setRestaurants([]);
+    setComplaints([]);
+};
 
   const [restaurants, setRestaurants] = useState([]);
   const [complaints, setComplaints] = useState([]);
@@ -42,15 +72,27 @@ const AdminPanel = () => {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const restoRes = await fetch(`${API_URL}/api/admin/restaurants`);
+      const restoRes = await fetch(`${API_URL}/api/admin/restaurants`, {
+    headers: {
+        Authorization: `Bearer ${adminToken}`
+    }
+});
       const restoData = await restoRes.json();
       if (restoData.success) setRestaurants(restoData.data);
 
-      const compRes = await fetch(`${API_URL}/api/admin/complaints`);
+      const compRes = await fetch(`${API_URL}/api/admin/complaints`, {
+    headers: {
+        Authorization: `Bearer ${adminToken}`
+    }
+});
       const compData = await compRes.json();
       if (compData.success) setComplaints(compData.data);
 
-      const statsRes = await fetch(`${API_URL}/api/admin/financial-stats`);
+      const statsRes = await fetch(`${API_URL}/api/admin/financial-stats`, {
+    headers: {
+        Authorization: `Bearer ${adminToken}`
+    }
+});
       const statsData = await statsRes.json();
       if (statsData.success) setFinancialStats(statsData.stats);
     } catch (err) {
@@ -68,9 +110,12 @@ const AdminPanel = () => {
 
   const toggleStatus = async (id) => {
     try {
-      const res = await fetch(`http://localhost:5000/api/admin/restaurants/${id}/status`, {
-        method: 'PATCH'
-      });
+const res = await fetch(`${API_URL}/api/admin/restaurants/${id}/status`, {
+    method: 'PATCH',
+    headers: {
+        Authorization: `Bearer ${adminToken}`
+    }
+});
       const data = await res.json();
       if (data.success) {
         setRestaurants(restaurants.map(r => r._id === id ? { ...r, is_active: data.is_active } : r));

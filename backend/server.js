@@ -2,8 +2,77 @@ const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
 const nodemailer = require('nodemailer');
-require('dotenv').config();
+const isSecurityTest = process.env.NODE_ENV === 'test';
 
+const envResult = require('dotenv').config({
+  path: isSecurityTest ? '.env.security-test' : '.env',
+  override: isSecurityTest
+});
+
+if (isSecurityTest && envResult.error) {
+  throw new Error('Security test environment missing');
+}
+
+if (isSecurityTest) {
+  if (
+    process.env.MONGO_URI !==
+      'mongodb://127.0.0.1:27017/ssr_pos_security_test' ||
+    process.env.EDUCATION_DB_URI !==
+      'mongodb://127.0.0.1:27017/ssr_education_security_test'
+  ) {
+    throw new Error('Unsafe test database configuration');
+  }
+
+  console.log('SECURITY TEST MODE ENABLED');
+}
+const bcrypt = require('bcrypt');
+const jwt = require('jsonwebtoken');
+const { rateLimit } = require('express-rate-limit');
+const JWT_SECRET = process.env.JWT_SECRET;
+
+if (!JWT_SECRET || JWT_SECRET.length < 32) {
+    throw new Error('JWT_SECRET is missing or too short');
+}
+
+const loginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: {
+        success: false,
+        error: 'Too many login attempts. Try again later.'
+    }
+});
+// JWT Authentication Middleware
+function requireAuth(req, res, next) {
+    const authHeader = req.headers.authorization;
+
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return res.status(401).json({
+            success: false,
+            error: 'Authentication required'
+        });
+    }
+
+    const token = authHeader.slice(7);
+
+    try {
+        req.user = jwt.verify(token, JWT_SECRET, {
+            algorithms: ['HS256'],
+            issuer: 'ssr-nexus',
+            audience: 'ssr-nexus-api'
+        });
+
+        return next();
+
+    } catch (error) {
+        return res.status(401).json({
+            success: false,
+            error: 'Invalid or expired token'
+        });
+    }
+}
 const smsRoutes = require('./routes/smsRoutes');
 
 const app = express();
@@ -11,13 +80,17 @@ app.use(express.json());
 app.use(cors());
 
 // MongoDB Connection
-const MONGO_URI = process.env.MONGO_URI || 'mongodb+srv://...';
+const MONGO_URI = process.env.MONGO_URI;
+
+if (!MONGO_URI) {
+  throw new Error('MONGO_URI is not configured');
+}
 mongoose.connect(MONGO_URI)
   .then(() => console.log('🔥 MongoDB Connected Successfully!'))
   .catch(err => console.error('❌ DB Connection Error:', err.message));
 
 // Gmail SMTP Transporter (Works for ANY shop email without domain purchase)
-const gmailTransporter = (process.env.GMAIL_USER && process.env.GMAIL_PASS)
+const gmailTransporter = (!isSecurityTest && process.env.GMAIL_USER && process.env.GMAIL_PASS)
   ? nodemailer.createTransport({
       service: 'gmail',
       auth: {
@@ -28,8 +101,11 @@ const gmailTransporter = (process.env.GMAIL_USER && process.env.GMAIL_PASS)
   : null;
 
 async function sendEmailViaGmail({ to, subject, html }) {
-  if (!gmailTransporter) {
-    throw new Error('GMAIL_USER or GMAIL_PASS is missing in .env');
+    if (isSecurityTest) {
+    throw new Error('Email sending disabled in test mode');
+  }
+    if (!gmailTransporter) {
+    throw new Error('Gmail transporter is not configured');
   }
   return await gmailTransporter.sendMail({
     from: `"SSR Resto POS" <${process.env.GMAIL_USER}>`,
@@ -39,8 +115,7 @@ async function sendEmailViaGmail({ to, subject, html }) {
   });
 }
 
-// Store OTP temporarily in memory for backward-compatible verification
-const otpStorage = {};
+
 
 // 🚀 Valid 20 Promo Codes for 7-Day Free Trial (SSR2026-1 to SSR2026-20)
 const VALID_PROMO_CODES = Array.from({ length: 20 }, (_, i) => `SSR2026-${i + 1}`);
@@ -195,16 +270,96 @@ app.post('/api/trial-status', async (req, res) => {
 
 // 🚀 Text.lk SMS Routes (/api/sms/bill & /api/sms/broadcast)
 app.use('/api/sms', smsRoutes);
+// Secure Login API
+app.post('/api/login', loginLimiter, async (req, res) => {
+    try {
+        const { email, password } = req.body || {};
 
+        if (
+            typeof email !== 'string' ||
+            typeof password !== 'string' ||
+            !email.trim() ||
+            !password ||
+            Buffer.byteLength(password, 'utf8') > 72
+        ) {
+            return res.status(400).json({
+                success: false,
+                error: 'Invalid email or password'
+            });
+        }
+
+        const user = await Restaurant.findOne({
+            email: email.trim()
+        });
+
+        if (
+            !user ||
+            !user.is_active ||
+            typeof user.password !== 'string' ||
+            !/^\$2[ab]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(user.password) ||
+            !(await bcrypt.compare(password, user.password))
+        ) {
+            return res.status(401).json({
+                success: false,
+                error: 'Invalid email or password'
+            });
+        }
+
+        const token = jwt.sign(
+            {
+                sub: user._id.toString(),
+                role: 'business_owner'
+            },
+            JWT_SECRET,
+            {
+                algorithm: 'HS256',
+                expiresIn: '2h',
+                issuer: 'ssr-nexus',
+                audience: 'ssr-nexus-api'
+            }
+        );
+
+        return res.status(200).json({
+            success: true,
+            token,
+            user: {
+                id: user._id,
+                name: user.name,
+                email: user.email,
+                shopName: user.shopName,
+                phone: user.phone,
+                plan: user.plan,
+                hasSelectedPlan: user.hasSelectedPlan
+            }
+        });
+
+    } catch (error) {
+        console.error('Login failed');
+
+        return res.status(500).json({
+            success: false,
+            error: 'Internal server error'
+        });
+    }
+});
 // 🚀 1. Register API Route (Gmail SMTP + Direct Access Without OTP Block + Trial Support)
 app.post('/api/register', async (req, res) => {
   try {
     const { name, email, password, promoCode, plan, shopName, phone } = req.body;
-    
+
     if (!name || !email || !password) {
       return res.status(400).json({ success: false, error: 'Please fill all required fields!' });
     }
-
+      if (
+    typeof password !== 'string' ||
+    password.length < 15 ||
+    Buffer.byteLength(password, 'utf8') > 72
+) {
+    return res.status(400).json({
+        success: false,
+        error: 'Password must be at least 15 characters and no more than 72 UTF-8 bytes.'
+    });
+}
     // Check if restaurant already exists
     const existingUser = await Restaurant.findOne({ email });
     if (existingUser) {
@@ -224,7 +379,7 @@ app.post('/api/register', async (req, res) => {
       shopName: shopName || "My Restaurant",
       email,
       phone: phone || "0712345678",
-      password,
+      password: await require('bcrypt').hash(password, 12),
       plan: isTrialPromo ? '7-Day Trial' : (plan || 'Starter'),
       is_active: true,
       hasSelectedPlan: isTrialPromo ? true : false, // Skip subscription plans if trial promo used!
@@ -234,9 +389,7 @@ app.post('/api/register', async (req, res) => {
 
     await newResto.save();
 
-    // Generate 6-digit random OTP (kept for optional verification compatibility)
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    otpStorage[email] = otp;
+
 
     // Send Welcome Email via Gmail Nodemailer (Non-blocking: registration succeeds even if mail is delayed)
     if (gmailTransporter) {
@@ -249,7 +402,7 @@ app.post('/api/register', async (req, res) => {
             <p>Hello ${name},</p>
             <p>Your shop <strong>${newResto.shopName}</strong> has been registered on SSR Cloud POS.</p>
             ${isTrialPromo ? '<p style="color: #10b981; font-weight: bold;">🎁 7-Day Free Trial Promo Code Applied Successfully!</p>' : ''}
-            <p style="color: #94a3b8; font-size: 13px;">Reference Code: ${otp}</p>
+
             <p>Best Regards,<br>SSR Team</p>
           </div>
         `
@@ -260,10 +413,22 @@ app.post('/api/register', async (req, res) => {
 
     const trialState = evaluateRestaurantAccess(newResto);
 
-    res.status(200).json({ 
-      success: true, 
+    res.status(200).json({
+      success: true,
       message: 'Registration successful! Account ready.',
-      token: 'ssr-token-secured-999',
+      token: jwt.sign(
+    {
+        sub: newResto._id.toString(),
+        role: 'business_owner'
+    },
+    JWT_SECRET,
+    {
+        algorithm: 'HS256',
+        expiresIn: '2h',
+        issuer: 'ssr-nexus',
+        audience: 'ssr-nexus-api'
+    }
+),
       skipOtp: true,
       isTrial: isTrialPromo,
       hasSelectedPlan: isTrialPromo,
@@ -288,54 +453,114 @@ app.post('/api/register', async (req, res) => {
   }
 });
 
-// 🚀 2. Verify OTP API Route (Kept intact for backward compatibility)
-app.post('/api/verify-otp', async (req, res) => {
-  try {
-    const { email, otp } = req.body;
-    
-    if (!email || !otp) {
-      return res.status(400).json({ success: false, error: 'Email and OTP are required!' });
+// Legacy OTP API - Permanently Disabled
+app.post('/api/verify-otp', (req, res) => {
+    return res.status(410).json({
+        success: false,
+        error: 'OTP verification is no longer supported.'
+    });
+});
+// Clear All Data API - Permanently Disabled
+app.all('/api/admin/clear-all-data', (req, res) => {
+    return res.status(403).json({
+        success: false,
+        error: 'This operation is disabled for security reasons.'
+    });
+});
+// Super Admin API Protection
+function requireAdmin(req, res, next) {
+    if (req.user?.role !== 'super_admin') {
+        return res.status(403).json({
+            success: false,
+            error: 'Admin access required'
+        });
     }
 
-    if (otpStorage[email] && otpStorage[email] === otp) {
-      delete otpStorage[email]; // clear OTP after successful verification
-      
-      const resto = await Restaurant.findOne({ email });
-      const trialState = evaluateRestaurantAccess(resto);
-
-      return res.status(200).json({ 
-        success: true, 
-        message: 'Email verified successfully!',
-        token: 'ssr-token-secured-999',
-        hasSelectedPlan: resto ? resto.hasSelectedPlan : false,
-        isTrial: resto ? resto.isTrial : false,
-        isTrialExpired: trialState.isTrialExpired,
-        locked: trialState.locked,
-        daysRemaining: trialState.daysRemaining
-      });
-    } else {
-      return res.status(400).json({ success: false, error: 'Invalid or expired verification code!' });
+    return next();
+}
+// Secure Super Admin Login API
+const adminLoginLimiter = require('express-rate-limit').rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    message: {
+        success: false,
+        error: 'Too many login attempts. Try again later.'
     }
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
 });
 
-// 🚀 3. Clear All Data API Route (GET method for easy browser access)
-app.get('/api/admin/clear-all-data', async (req, res) => {
-  try {
-    await Restaurant.deleteMany({});
-    await Complaint.deleteMany({});
-    res.status(200).send('<h1 style="color: #22c55e; font-family: Arial; text-align: center; margin-top: 50px;">🔥 All restaurants and complaints cleared successfully! You can now test fresh.</h1>');
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
+app.post('/api/admin/login', adminLoginLimiter, async (req, res) => {
+    try {
+        const { username, password } = req.body || {};
 
+        if (
+            typeof username !== 'string' ||
+            typeof password !== 'string' ||
+            !username || !password ||
+            username.length > 100 ||
+            Buffer.byteLength(password, 'utf8') > 72
+        ) {
+            return res.status(400).json({
+                success: false,
+                error: 'Invalid login details'
+            });
+        }
+
+        const adminUsername = process.env.ADMIN_USERNAME;
+        const adminHash = process.env.ADMIN_PASSWORD_HASH;
+
+        if (!adminUsername || !adminHash || !JWT_SECRET) {
+            return res.status(503).json({
+                success: false,
+                error: 'Admin login unavailable'
+            });
+        }
+
+        const validPassword = await require('bcrypt').compare(
+            password,
+            adminHash
+        );
+
+        if (username !== adminUsername || !validPassword) {
+            return res.status(401).json({
+                success: false,
+                error: 'Invalid login credentials'
+            });
+        }
+
+        const token = jwt.sign(
+            {
+                sub: 'ssr-super-admin',
+                role: 'super_admin'
+            },
+            JWT_SECRET,
+            {
+                algorithm: 'HS256',
+                expiresIn: '1h',
+                issuer: 'ssr-nexus',
+                audience: 'ssr-nexus-api'
+            }
+        );
+
+        res.set('Cache-Control', 'no-store');
+
+        return res.json({
+            success: true,
+            token
+        });
+
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            error: 'Admin login failed'
+        });
+    }
+});
+app.use('/api/admin', requireAuth, requireAdmin);
 // 🚀 4. Admin Restaurants Route
 app.get('/api/admin/restaurants', async (req, res) => {
   try {
-    const restaurants = await Restaurant.find({});
+    const restaurants = await Restaurant.find({})
+    .select('_id name shopName email phone plan is_active hasSelectedPlan isTrial trialExpireDate');
     res.status(200).json({ success: true, data: restaurants });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -386,7 +611,7 @@ app.patch('/api/admin/restaurants/:id/status', async (req, res) => {
   try {
     const resto = await Restaurant.findById(req.params.id);
     if (!resto) return res.status(404).json({ success: false, error: 'Restaurant not found' });
-    
+
     resto.is_active = resto.is_active === false ? true : false;
     await resto.save();
     res.status(200).json({ success: true, is_active: resto.is_active });
@@ -397,5 +622,9 @@ app.patch('/api/admin/restaurants/:id/status', async (req, res) => {
 
 app.get('/', (req, res) => res.send('SSR Resto POS Backend is running smoothly with 7-Day Trial Support!'));
 
-const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => console.log(`🚀 Backend running on port ${PORT}`));
+const PORT = isSecurityTest ? 5001 : (process.env.PORT || 5000);
+const HOST = isSecurityTest ? '127.0.0.1' : '0.0.0.0';
+
+app.listen(PORT, HOST, () => {
+  console.log(`Backend running on ${HOST}:${PORT}`);
+});

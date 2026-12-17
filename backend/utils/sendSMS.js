@@ -9,6 +9,9 @@ const formatSriLankaPhone = (phone) => {
 };
 
 const sendTextLkSMS = async (recipients, message) => {
+    if (process.env.NODE_ENV === 'test') {
+    throw new Error('SMS sending disabled in test mode');
+  }
   const apiToken = process.env.TEXTLK_API_TOKEN;
   const senderId = (process.env.TEXTLK_SENDER_ID || 'SSR POS').trim();
 
