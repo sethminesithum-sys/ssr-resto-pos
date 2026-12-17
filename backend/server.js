@@ -625,6 +625,59 @@ app.get('/', (req, res) => res.send('SSR Resto POS Backend is running smoothly w
 const PORT = isSecurityTest ? 5001 : (process.env.PORT || 5000);
 const HOST = isSecurityTest ? '127.0.0.1' : '0.0.0.0';
 
-app.listen(PORT, HOST, () => {
-  console.log(`Backend running on ${HOST}:${PORT}`);
-});
+
+async function startServer() {
+    try {
+        if (isSecurityTest) {
+            const connectEducationDB = require(
+                './modules/education/config/educationDb.cjs'
+            );
+
+            const createAuthRoutes = require(
+                './modules/education/routes/authRoutes.cjs'
+            );
+
+            const getEducationAccountModel = require(
+                './modules/education/models/EducationAccount.cjs'
+            );
+
+            if (
+                process.env.EDUCATION_DB_URI !==
+                'mongodb://127.0.0.1:27017/ssr_education_security_test'
+            ) {
+                throw new Error('Unsafe education test database');
+            }
+
+            const educationConnection = await connectEducationDB();
+
+            if (
+                educationConnection.name !==
+                'ssr_education_security_test'
+            ) {
+                throw new Error('Unexpected education database');
+            }
+
+            const EducationAccount =
+                getEducationAccountModel(educationConnection);
+
+            await EducationAccount.init();
+
+            app.use(
+                '/api/education/auth',
+                createAuthRoutes(educationConnection)
+            );
+
+            console.log('EDUCATION AUTH API READY');
+        }
+
+        app.listen(PORT, HOST, () => {
+            console.log(`Backend running on ${HOST}:${PORT}`);
+        });
+
+    } catch (error) {
+        console.error('Server startup failed:', error.name);
+        process.exit(1);
+    }
+}
+
+startServer();
