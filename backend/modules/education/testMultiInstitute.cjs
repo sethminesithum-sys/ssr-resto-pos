@@ -7,9 +7,12 @@ const getInstituteModel = require('./models/Institute.cjs');
 const getStudentModel = require('./models/Student.cjs');
 
 async function runTest() {
-  const db = mongoose.createConnection(
-    'mongodb://127.0.0.1:27017/ssr_education_dev'
-  );
+const db = mongoose.createConnection(
+  'mongodb://127.0.0.1:27017/ssr_education_security_test',
+  {
+    serverSelectionTimeoutMS: 5000
+  }
+);
 
   const runId = randomUUID();
   const teacherId = `DEMO-TEACHER-${runId}`;
