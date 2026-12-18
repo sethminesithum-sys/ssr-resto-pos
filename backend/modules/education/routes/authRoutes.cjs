@@ -111,14 +111,19 @@ const { requireEducationAuth, requireEducationRole } =
                         ? instituteName.trim()
                         : undefined,
                 role: 'owner',
-                status: 'pending',
+                  status: (
+                  process.env.EDUCATION_DEMO_MODE === 'true' &&
+                 connection.name === 'ssr_education_demo'
+            ) ? 'active' : 'pending',
                 emailVerified: false,
                 instituteIds: []
             });
 
             return res.status(201).json({
                 success: true,
-                message: 'Registration successful. Awaiting admin approval.',
+                message: account.status === 'active'
+    ? 'Registration successful. You can now sign in.'
+    : 'Registration successful. Awaiting admin approval.',
                 account: {
                     accountId: account.accountId,
                     accountType: account.accountType,
