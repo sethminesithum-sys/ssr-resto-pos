@@ -628,7 +628,7 @@ const HOST = isSecurityTest ? '127.0.0.1' : '0.0.0.0';
 
 async function startServer() {
     try {
-        if (isSecurityTest) {
+        if (isSecurityTest || process.env.EDUCATION_DEMO_MODE === 'true') {
             const connectEducationDB = require(
                 './modules/education/config/educationDb.cjs'
             );
@@ -641,21 +641,23 @@ async function startServer() {
                 './modules/education/models/EducationAccount.cjs'
             );
 
-            if (
-                process.env.EDUCATION_DB_URI !==
-                'mongodb://127.0.0.1:27017/ssr_education_security_test'
-            ) {
-                throw new Error('Unsafe education test database');
-            }
+          if (
+    isSecurityTest &&
+    process.env.EDUCATION_DB_URI !==
+    'mongodb://127.0.0.1:27017/ssr_education_security_test'
+) {
+    throw new Error('Unsafe education test database');
+}
 
             const educationConnection = await connectEducationDB();
+const expectedEducationDB = isSecurityTest
+    ? 'ssr_education_security_test'
+    : 'ssr_education_demo';
 
-            if (
-                educationConnection.name !==
-                'ssr_education_security_test'
-            ) {
-                throw new Error('Unexpected education database');
-            }
+if (educationConnection.name !== expectedEducationDB) {
+    throw new Error('Unexpected education database');
+}
+
 
             const EducationAccount =
                 getEducationAccountModel(educationConnection);
@@ -669,7 +671,7 @@ async function startServer() {
 
       console.log('EDUCATION AUTH API READY');
 
-if (isSecurityTest) {
+if (isSecurityTest || process.env.EDUCATION_DEMO_MODE === 'true') {
     const createInstituteRoutes = require(
         './modules/education/routes/instituteRoutes.cjs'
     );
