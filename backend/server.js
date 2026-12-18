@@ -667,9 +667,51 @@ async function startServer() {
                 createAuthRoutes(educationConnection)
             );
 
-            console.log('EDUCATION AUTH API READY');
-        }
+      console.log('EDUCATION AUTH API READY');
 
+if (isSecurityTest) {
+    const createInstituteRoutes = require(
+        './modules/education/routes/instituteRoutes.cjs'
+    );
+
+    app.use(
+        '/api/education/institutes',
+        createInstituteRoutes(educationConnection)
+    );
+
+    console.log('EDUCATION INSTITUTE API READY');
+    const createClassRoutes = require(
+    './modules/education/routes/classRoutes.cjs'
+);
+
+app.use(
+    '/api/education/classes',
+    createClassRoutes(educationConnection)
+);
+
+console.log('EDUCATION CLASS API READY');
+const createStudentRoutes = require(
+    './modules/education/routes/studentRoutes.cjs'
+);
+
+app.use(
+    '/api/education/students',
+    createStudentRoutes(educationConnection)
+);
+
+console.log('EDUCATION STUDENT API READY');
+const createEnrollmentRoutes = require(
+    './modules/education/routes/enrollmentRoutes.cjs'
+);
+
+app.use(
+    '/api/education/enrollments',
+    createEnrollmentRoutes(educationConnection)
+);
+
+console.log('EDUCATION ENROLLMENT API READY');
+}
+}
         app.listen(PORT, HOST, () => {
             console.log(`Backend running on ${HOST}:${PORT}`);
         });

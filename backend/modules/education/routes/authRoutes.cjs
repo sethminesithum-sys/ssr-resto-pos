@@ -2,7 +2,7 @@
 const express = require('express');
 const bcrypt = require('bcrypt');
 const { rateLimit } = require('express-rate-limit');
-
+const createEducationAuth = require('../middleware/educationAuth.cjs');
 const getEducationAccountModel = require(
     '../models/EducationAccount.cjs'
 );
@@ -11,7 +11,8 @@ module.exports = function createAuthRoutes(connection) {
     const router = express.Router();
     const EducationAccount =
         getEducationAccountModel(connection);
-
+const { requireEducationAuth, requireEducationRole } =
+    createEducationAuth(connection);
     const registrationLimiter = rateLimit({
         windowMs: 15 * 60 * 1000,
         limit: 5,
@@ -149,5 +150,137 @@ module.exports = function createAuthRoutes(connection) {
         }
     });
 
+        // Education Login API
+    const jwt = require('jsonwebtoken');
+
+    const loginLimiter = rateLimit({
+        windowMs: 15 * 60 * 1000,
+        limit: 5,
+        standardHeaders: true,
+        legacyHeaders: false,
+        message: {
+            success: false,
+            error: 'Too many login attempts.'
+        }
+    });
+
+    router.post('/login', loginLimiter, async (req, res) => {
+        res.set('Cache-Control', 'no-store');
+
+        try {
+            const { email, password } = req.body || {};
+
+            if (
+                typeof email !== 'string' ||
+                !email.trim() ||
+                email.length > 254 ||
+                typeof password !== 'string' ||
+                !password ||
+                Buffer.byteLength(password, 'utf8') > 72
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'Invalid login details.'
+                });
+            }
+
+            const account = await EducationAccount.findOne({
+                email: email.trim().toLowerCase()
+            }).select('+passwordHash');
+
+            if (
+                !account ||
+                !(await bcrypt.compare(password, account.passwordHash))
+            ) {
+                return res.status(401).json({
+                    success: false,
+                    error: 'Invalid email or password.'
+                });
+            }
+
+            if (account.status === 'pending') {
+                return res.status(403).json({
+                    success: false,
+                    error: 'Account awaiting admin approval.'
+                });
+            }
+
+            if (account.status !== 'active') {
+                return res.status(403).json({
+                    success: false,
+                    error: 'Account access unavailable.'
+                });
+            }
+
+            const secret = process.env.JWT_SECRET;
+
+            if (!secret) {
+                return res.status(503).json({
+                    success: false,
+                    error: 'Login service unavailable.'
+                });
+            }
+
+            const token = jwt.sign(
+                {
+                    sub: account.accountId,
+                    tokenVersion: account.tokenVersion,
+                    scope: 'education'
+                },
+                secret,
+                {
+                    algorithm: 'HS256',
+                    expiresIn: '1h',
+                    issuer: 'ssr-nexus-education',
+                    audience: 'ssr-education-api'
+                }
+            );
+
+            await EducationAccount.updateOne(
+                { accountId: account.accountId },
+                { $set: { lastLoginAt: new Date() } }
+            );
+
+            return res.status(200).json({
+                success: true,
+                message: 'Login successful.',
+                token,
+                account: {
+                    accountId: account.accountId,
+                    accountType: account.accountType,
+                    name: account.name,
+                    role: account.role,
+                    status: account.status,
+                    instituteIds: account.instituteIds
+                }
+            });
+
+        } catch (error) {
+            console.error('Education login failed:', error.name);
+
+            return res.status(500).json({
+                success: false,
+                error: 'Login failed.'
+            });
+        }
+    });
+        router.get('/me', requireEducationAuth, (req, res) => {
+        const account = req.educationAccount;
+
+        res.set('Cache-Control', 'no-store');
+
+        return res.status(200).json({
+            success: true,
+            account: {
+                accountId: account.accountId,
+                accountType: account.accountType,
+                name: account.name,
+                email: account.email,
+               role: account.role,
+               status: account.status,
+               instituteIds: account.instituteIds || []
+            }
+        });
+    });
     return router;
 };
