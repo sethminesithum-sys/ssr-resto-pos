@@ -114,13 +114,23 @@ module.exports = function createStudentRoutes(connection) {
                 });
             }
 
-            const student = await Student.create({
-                instituteId: institute.instituteId,
-                fullName: fullName.trim(),
-                grade,
-                guardianName: guardianName.trim() || undefined,
-                guardianPhone: guardianPhone.trim() || undefined
-            });
+          const counter = await connection.collection('student_counters')
+    .findOneAndUpdate(
+        { _id: institute.instituteId },
+        { $inc: { sequence: 1 } },
+        { upsert: true, returnDocument: 'after' }
+    );
+
+const studentId = 'SSR-' + String(counter.sequence).padStart(6, '0');
+
+const student = await Student.create({
+    instituteId: institute.instituteId,
+    studentId,
+    fullName: fullName.trim(),
+    grade,
+    guardianName: guardianName.trim() || undefined,
+    guardianPhone: guardianPhone.trim() || undefined
+});
 
             return res.status(201).json({
                 success: true,

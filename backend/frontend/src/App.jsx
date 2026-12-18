@@ -7,6 +7,9 @@ import VerifyEmail from './pages/VerifyEmail';
 import SubscriptionPlans from './pages/SubscriptionPlans';
 import Dashboard from './pages/Dashboard';
 import AdminPanel from './pages/AdminPanel';
+import EducationRegister from './education/EducationRegister';
+import EducationLogin from './education/EducationLogin';
+import EducationDashboard from './education/EducationDashboard';
 
 const API_BASE = import.meta.env?.VITE_API_URL || 'https://ssr-resto-pos-backend.onrender.com';
 
@@ -152,6 +155,21 @@ function App() {
 
         {/* 🚀 Master Admin Panel Route */}
         <Route path="/admin" element={<AdminPanel />} />
+        {/* Education Module Routes */}
+<Route
+  path="/education/register"
+  element={<EducationRegister />}
+/>
+
+<Route
+  path="/education/login"
+  element={<EducationLogin />}
+/>
+
+<Route
+  path="/education/dashboard"
+  element={<EducationDashboard />}
+/>
       </Routes>
     </Router>
   );
