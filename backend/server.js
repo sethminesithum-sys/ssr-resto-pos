@@ -712,6 +712,26 @@ app.use(
 );
 
 console.log('EDUCATION ENROLLMENT API READY');
+const createSessionRoutes = require(
+    './modules/education/routes/sessionRoutes.cjs'
+);
+
+app.use(
+    '/api/education/sessions',
+    createSessionRoutes(educationConnection)
+);
+
+console.log('EDUCATION SESSION API READY');
+const createAttendanceRoutes = require(
+    './modules/education/routes/attendanceRoutes.cjs'
+);
+
+app.use(
+    '/api/education/attendance',
+    createAttendanceRoutes(educationConnection)
+);
+
+console.log('EDUCATION ATTENDANCE API READY');
 }
 }
         app.listen(PORT, HOST, () => {

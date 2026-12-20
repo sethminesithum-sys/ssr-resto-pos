@@ -41,6 +41,24 @@ const studentSchema = new mongoose.Schema(
       trim: true,
       match: /^(?:0|\+94)[0-9]{9}$/
     },
+        studentWhatsApp: {
+      type: String,
+      trim: true,
+      maxlength: 20,
+      match: /^(?:0|\+94)[0-9]{9}$/
+    },
+
+    examType: {
+      type: String,
+      enum: ['OL', 'AL']
+    },
+
+    examYear: {
+      type: Number,
+      min: 2000,
+      max: 2100,
+      validate: Number.isInteger
+    },
 
     qrToken: {
       type: String,

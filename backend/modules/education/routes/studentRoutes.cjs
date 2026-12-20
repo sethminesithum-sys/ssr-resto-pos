@@ -1,5 +1,5 @@
 const express = require('express');
-
+const QRCode = require('qrcode');
 const getStudentModel = require('../models/Student.cjs');
 const getInstituteModel = require('../models/Institute.cjs');
 const createEducationAuth = require('../middleware/educationAuth.cjs');
@@ -55,6 +55,9 @@ module.exports = function createStudentRoutes(connection) {
             grade: student.grade,
             guardianName: student.guardianName,
             guardianPhone: student.guardianPhone,
+            studentWhatsApp: student.studentWhatsApp,
+            examType: student.examType,
+            examYear: student.examYear,
             status: student.status,
             createdAt: student.createdAt
         };
@@ -68,10 +71,31 @@ module.exports = function createStudentRoutes(connection) {
                 fullName,
                 grade,
                 guardianName = '',
-                guardianPhone = ''
+                guardianPhone = '',
+                studentWhatsApp = '',
+                examType,
+                examYear
             } = req.body || {};
 
             if (
+                typeof studentWhatsApp !== 'string' ||
+studentWhatsApp.length > 20 ||
+(
+    studentWhatsApp.trim() &&
+    !/^(?:0|\+94)[0-9]{9}$/.test(studentWhatsApp.trim())
+) ||
+(
+    examType !== undefined &&
+    !['OL', 'AL'].includes(examType)
+) ||
+(
+    examYear !== undefined &&
+    (
+        !Number.isInteger(examYear) ||
+        examYear < 2000 ||
+        examYear > 2100
+    )
+) ||
                 typeof fullName !== 'string' ||
                 !fullName.trim() ||
                 fullName.trim().length > 150 ||
@@ -129,7 +153,10 @@ const student = await Student.create({
     fullName: fullName.trim(),
     grade,
     guardianName: guardianName.trim() || undefined,
-    guardianPhone: guardianPhone.trim() || undefined
+    guardianPhone: guardianPhone.trim() || undefined,
+    studentWhatsApp: studentWhatsApp.trim() || undefined,
+    examType,
+    examYear
 });
 
             return res.status(201).json({
@@ -267,6 +294,255 @@ const student = await Student.create({
             });
         }
     });
+    // Update Student Details
+    router.patch('/:studentId', async (req, res) => {
+        try {
+            const { studentId } = req.params;
+            const { instituteId, ...updates } = req.body || {};
 
+            const institute = await findOwnedInstitute(
+                req,
+                instituteId
+            );
+
+            if (!institute) {
+                return res.status(404).json({
+                    success: false,
+                    error: 'Institute not found.'
+                });
+            }
+
+            const allowedFields = [
+                'fullName',
+                'grade',
+                'guardianName',
+                'guardianPhone',
+                'studentWhatsApp',
+                'examType',
+                'examYear'
+            ];
+
+            const fields = Object.keys(updates);
+
+            if (
+                !fields.length ||
+                fields.some(field => !allowedFields.includes(field))
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'Invalid update fields.'
+                });
+            }
+
+            const set = {};
+            const unset = {};
+
+            for (const field of fields) {
+                const value = updates[field];
+
+                if (field === 'grade') {
+                    if (
+                        !Number.isInteger(value) ||
+                        !institute.grades.includes(value)
+                    ) {
+                        return res.status(400).json({
+                            success: false,
+                            error: 'Invalid grade.'
+                        });
+                    }
+
+                    set[field] = value;
+                    continue;
+                }
+
+                if (field === 'examYear') {
+                    if (value === null) {
+                        unset[field] = 1;
+                        continue;
+                    }
+
+                    if (
+                        !Number.isInteger(value) ||
+                        value < 2000 ||
+                        value > 2100
+                    ) {
+                        return res.status(400).json({
+                            success: false,
+                            error: 'Invalid exam year.'
+                        });
+                    }
+
+                    set[field] = value;
+                    continue;
+                }
+
+                if (field === 'examType') {
+                    if (value === null || value === '') {
+                        unset[field] = 1;
+                        continue;
+                    }
+
+                    if (!['OL', 'AL'].includes(value)) {
+                        return res.status(400).json({
+                            success: false,
+                            error: 'Invalid exam type.'
+                        });
+                    }
+
+                    set[field] = value;
+                    continue;
+                }
+
+                if (typeof value !== 'string') {
+                    return res.status(400).json({
+                        success: false,
+                        error: 'Invalid student details.'
+                    });
+                }
+
+                const cleaned = value.trim();
+
+                if (
+                    field === 'guardianPhone' ||
+                    field === 'studentWhatsApp'
+                ) {
+                    if (
+                        cleaned &&
+                        !/^(?:0|\+94)[0-9]{9}$/.test(cleaned)
+                    ) {
+                        return res.status(400).json({
+                            success: false,
+                            error: 'Invalid phone number.'
+                        });
+                    }
+                } else if (
+                    cleaned.length > 150 ||
+                    (field === 'fullName' && !cleaned)
+                ) {
+                    return res.status(400).json({
+                        success: false,
+                        error: 'Invalid name.'
+                    });
+                }
+
+                if (!cleaned && field !== 'fullName') {
+                    unset[field] = 1;
+                } else {
+                    set[field] = cleaned;
+                }
+            }
+
+            const update = {};
+
+            if (Object.keys(set).length) {
+                update.$set = set;
+            }
+
+            if (Object.keys(unset).length) {
+                update.$unset = unset;
+            }
+
+            const student = await Student.findOneAndUpdate(
+                {
+                    instituteId: institute.instituteId,
+                    studentId
+                },
+                update,
+                {
+                    new: true,
+                    runValidators: true
+                }
+            );
+
+            if (!student) {
+                return res.status(404).json({
+                    success: false,
+                    error: 'Student not found.'
+                });
+            }
+
+            return res.json({
+                success: true,
+                message: 'Student updated successfully.',
+                student: publicStudent(student)
+            });
+
+        } catch (error) {
+            console.error(
+                'Student update failed:',
+                error.name
+            );
+
+            if (error.name === 'ValidationError') {
+                return res.status(400).json({
+                    success: false,
+                    error: 'Invalid student details.'
+                });
+            }
+
+            return res.status(500).json({
+                success: false,
+                error: 'Student update failed.'
+            });
+        }
+    });
+        // Generate Student QR Code
+    router.get('/:studentId/qr', async (req, res) => {
+        try {
+            const { studentId } = req.params;
+            const { instituteId } = req.query;
+
+            const institute = await findOwnedInstitute(
+                req,
+                instituteId
+            );
+
+            if (!institute) {
+                return res.status(404).json({
+                    success: false,
+                    error: 'Institute not found.'
+                });
+            }
+
+            const student = await Student.findOne({
+                instituteId: institute.instituteId,
+                studentId,
+                status: 'active'
+            }).select('+qrToken').lean();
+
+            if (!student || !student.qrToken) {
+                return res.status(404).json({
+                    success: false,
+                    error: 'Student QR not found.'
+                });
+            }
+
+            const qrImage = await QRCode.toDataURL(
+                student.qrToken,
+                {
+                    width: 400,
+                    margin: 2,
+                    errorCorrectionLevel: 'M'
+                }
+            );
+
+            res.set('Cache-Control', 'no-store');
+
+            return res.json({
+                success: true,
+                studentId: student.studentId,
+                fullName: student.fullName,
+                qrImage
+            });
+
+        } catch (error) {
+            console.error('QR generation failed:', error.name);
+
+            return res.status(500).json({
+                success: false,
+                error: 'Unable to generate QR code.'
+            });
+        }
+    });
     return router;
 };
