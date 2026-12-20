@@ -77,7 +77,25 @@ const smsRoutes = require('./routes/smsRoutes');
 
 const app = express();
 app.use(express.json());
-app.use(cors());
+const allowedOrigins = new Set([
+    'https://ssr-resto-pos.vercel.app',
+    'https://ssr-resto-58dmyfty5-sethmina.vercel.app'
+]);
+
+if (process.env.NODE_ENV !== 'production') {
+    allowedOrigins.add('http://localhost:5173');
+    allowedOrigins.add('http://127.0.0.1:5173');
+}
+
+for (const origin of (process.env.CORS_ALLOWED_ORIGINS || '').split(',')) {
+    if (origin.trim()) allowedOrigins.add(origin.trim());
+}
+
+app.use(cors({
+    origin: (origin, callback) => {
+        callback(null, !origin || allowedOrigins.has(origin));
+    }
+}));
 
 // MongoDB Connection
 const MONGO_URI = process.env.MONGO_URI;
@@ -86,8 +104,8 @@ if (!MONGO_URI) {
   throw new Error('MONGO_URI is not configured');
 }
 mongoose.connect(MONGO_URI)
-  .then(() => console.log('🔥 MongoDB Connected Successfully!'))
-  .catch(err => console.error('❌ DB Connection Error:', err.message));
+  .then(() => console.log('ðŸ”¥ MongoDB Connected Successfully!'))
+  .catch(err => console.error('âŒ DB Connection Error:', err.message));
 
 // Gmail SMTP Transporter (Works for ANY shop email without domain purchase)
 const gmailTransporter = (!isSecurityTest && process.env.GMAIL_USER && process.env.GMAIL_PASS)
@@ -117,7 +135,7 @@ async function sendEmailViaGmail({ to, subject, html }) {
 
 
 
-// 🚀 Valid 20 Promo Codes for 7-Day Free Trial (SSR2026-1 to SSR2026-20)
+// ðŸš€ Valid 20 Promo Codes for 7-Day Free Trial (SSR2026-1 to SSR2026-20)
 const VALID_PROMO_CODES = Array.from({ length: 20 }, (_, i) => `SSR2026-${i + 1}`);
 
 // Updated Restaurant Schema with Trial & Subscription Support
@@ -147,7 +165,7 @@ const ComplaintSchema = new mongoose.Schema({
 const Complaint = mongoose.model('Complaint', ComplaintSchema);
 
 // =========================================================================
-// 🔒 SAFE ADDITIVE: 7-Day Trial & Promo Code Expiry Helper & Routes
+// ðŸ”’ SAFE ADDITIVE: 7-Day Trial & Promo Code Expiry Helper & Routes
 // (Existing routes & live shops remain untouched unless explicitly guarded)
 // =========================================================================
 
@@ -268,7 +286,7 @@ app.post('/api/trial-status', async (req, res) => {
   }
 });
 
-// 🚀 Text.lk SMS Routes (/api/sms/bill & /api/sms/broadcast)
+// ðŸš€ Text.lk SMS Routes (/api/sms/bill & /api/sms/broadcast)
 app.use('/api/sms', smsRoutes);
 // Secure Login API
 app.post('/api/login', loginLimiter, async (req, res) => {
@@ -342,7 +360,7 @@ app.post('/api/login', loginLimiter, async (req, res) => {
         });
     }
 });
-// 🚀 1. Register API Route (Gmail SMTP + Direct Access Without OTP Block + Trial Support)
+// ðŸš€ 1. Register API Route (Gmail SMTP + Direct Access Without OTP Block + Trial Support)
 app.post('/api/register', async (req, res) => {
   try {
     const { name, email, password, promoCode, plan, shopName, phone } = req.body;
@@ -401,7 +419,7 @@ app.post('/api/register', async (req, res) => {
             <h2 style="color: #f97316;">Welcome to SSR Cloud POS!</h2>
             <p>Hello ${name},</p>
             <p>Your shop <strong>${newResto.shopName}</strong> has been registered on SSR Cloud POS.</p>
-            ${isTrialPromo ? '<p style="color: #10b981; font-weight: bold;">🎁 7-Day Free Trial Promo Code Applied Successfully!</p>' : ''}
+            ${isTrialPromo ? '<p style="color: #10b981; font-weight: bold;">ðŸŽ 7-Day Free Trial Promo Code Applied Successfully!</p>' : ''}
 
             <p>Best Regards,<br>SSR Team</p>
           </div>
@@ -556,7 +574,7 @@ app.post('/api/admin/login', adminLoginLimiter, async (req, res) => {
     }
 });
 app.use('/api/admin', requireAuth, requireAdmin);
-// 🚀 4. Admin Restaurants Route
+// ðŸš€ 4. Admin Restaurants Route
 app.get('/api/admin/restaurants', async (req, res) => {
   try {
     const restaurants = await Restaurant.find({})
@@ -567,7 +585,7 @@ app.get('/api/admin/restaurants', async (req, res) => {
   }
 });
 
-// 🚀 5. Admin Financial Stats Route
+// ðŸš€ 5. Admin Financial Stats Route
 app.get('/api/admin/financial-stats', async (req, res) => {
   try {
     const totalRestaurants = await Restaurant.countDocuments({});
@@ -585,7 +603,7 @@ app.get('/api/admin/financial-stats', async (req, res) => {
   }
 });
 
-// 🚀 6. Admin Complaints / Support Tickets Routes
+// ðŸš€ 6. Admin Complaints / Support Tickets Routes
 app.get('/api/admin/complaints', async (req, res) => {
   try {
     const complaints = await Complaint.find({}).sort({ _id: -1 });
@@ -606,7 +624,7 @@ app.post('/api/admin/complaints', async (req, res) => {
   }
 });
 
-// 🚀 7. Restaurant Status Update Route (Block/Unblock)
+// ðŸš€ 7. Restaurant Status Update Route (Block/Unblock)
 app.patch('/api/admin/restaurants/:id/status', async (req, res) => {
   try {
     const resto = await Restaurant.findById(req.params.id);
@@ -626,9 +644,14 @@ const PORT = isSecurityTest ? 5001 : (process.env.PORT || 5000);
 const HOST = isSecurityTest ? '127.0.0.1' : '0.0.0.0';
 
 
+const educationDemo = process.env.EDUCATION_DEMO_MODE === 'true';
+const educationProduction = process.env.EDUCATION_PRODUCTION_MODE === 'true';
+const educationEnabled = isSecurityTest || educationDemo || educationProduction;
+
 async function startServer() {
     try {
-        if (isSecurityTest || process.env.EDUCATION_DEMO_MODE === 'true') {
+        if (educationProduction && (educationDemo || isSecurityTest)) throw new Error('Conflicting education modes');
+        if (educationEnabled) {
             const connectEducationDB = require(
                 './modules/education/config/educationDb.cjs'
             );
@@ -649,10 +672,10 @@ async function startServer() {
     throw new Error('Unsafe education test database');
 }
 
-            const educationConnection = await connectEducationDB();
-const expectedEducationDB = isSecurityTest
+            const expectedEducationDB = isSecurityTest
     ? 'ssr_education_security_test'
-    : 'ssr_education_demo';
+    : educationProduction ? 'ssr_education_demo' : 'ssr_education_demo';
+const educationConnection = await connectEducationDB(expectedEducationDB);
 
 if (educationConnection.name !== expectedEducationDB) {
     throw new Error('Unexpected education database');
@@ -671,7 +694,7 @@ if (educationConnection.name !== expectedEducationDB) {
 
       console.log('EDUCATION AUTH API READY');
 
-if (isSecurityTest || process.env.EDUCATION_DEMO_MODE === 'true') {
+if (educationEnabled) {
     const createInstituteRoutes = require(
         './modules/education/routes/instituteRoutes.cjs'
     );

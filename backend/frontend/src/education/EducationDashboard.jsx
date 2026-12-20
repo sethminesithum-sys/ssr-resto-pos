@@ -1,4 +1,5 @@
 
+import { Html5Qrcode } from 'html5-qrcode';
 import React, { useEffect, useState } from 'react';
 import { motion, MotionConfig } from 'motion/react';
 import { useNavigate } from 'react-router-dom';
@@ -6,6 +7,8 @@ import educationApi, { clearEducationToken } from './educationApi';
 
 const symbols = { Overview: '▦', Institutes: '▤', Classes: '▥', Students: '♙', Enrollments: '✓' };
 
+const studentFields = [['fullName','Student name'],['grade','Grade'],['academicYear','Academic year'],['olYear','O/L year'],['alYear','A/L year'],['motherName','Mother name'],['motherPhone','Mother phone'],['fatherName','Father name'],['fatherPhone','Father phone'],['guardianName','Guardian name'],['guardianPhone','Guardian phone'],['studentWhatsApp','Student WhatsApp']];
+const yearFields = ["academicYear","olYear","alYear"];
 const grades = [6, 7, 8, 9, 10, 11, 12, 13];
 
 const inputStyle =
@@ -17,6 +20,12 @@ const buttonStyle =
 export default function EducationDashboard() {
   const navigate = useNavigate();
 
+  const [edit, setEdit] = useState(null);
+  const [scanOpen, setScanOpen] = useState(false);
+  const [scanResult, setScanResult] = useState(null);
+  const [recipient, setRecipient] = useState('');
+  const [qr, setQr] = useState(null);
+  const [qrBusy, setQrBusy] = useState(false);
   const [account, setAccount] = useState(null);
   const [institutes, setInstitutes] = useState([]);
   const [classes, setClasses] = useState([]);
@@ -24,7 +33,22 @@ export default function EducationDashboard() {
   const [enrollments, setEnrollments] = useState([]);
 
   const [instituteId, setInstituteId] = useState('');
-  const [tab, setTab] = useState('Overview');
+  const [tab, setTab] = useState('Students');
+  useEffect(() => {
+    if (!scanOpen || !instituteId || tab !== 'Students') return;
+    const scanner = new Html5Qrcode('student-camera');
+    let cancelled = false, found = false;
+    const started = scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 220 }, async token => {
+      if (cancelled || found) return;
+      found = true;
+      try {
+        const result = await educationApi.post('/students/scan', { instituteId, token });
+        if (!cancelled) setScanResult(result.data.student);
+      } catch (err) { if (!cancelled) showError(err); }
+      finally { if (!cancelled) setScanOpen(false); }
+    }).catch(err => { if (!cancelled) { setError(String(err)); setScanOpen(false); } });
+    return () => { cancelled = true; started.then(async () => { if (scanner.isScanning) await scanner.stop(); scanner.clear(); }).catch(() => {}); };
+  }, [scanOpen, instituteId, tab]);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
@@ -54,7 +78,16 @@ export default function EducationDashboard() {
     fullName: '',
     grade: 6,
     guardianName: '',
-    guardianPhone: ''
+    guardianPhone: '',
+      motherPhone: '',
+      fatherPhone: '',
+      motherName: '',
+      fatherName: '',
+      academicYear: '',
+      olYear: '',
+      alYear: '',
+      studentWhatsApp: '',
+
   });
 
   const [enrollmentForm, setEnrollmentForm] = useState({
@@ -185,6 +218,10 @@ export default function EducationDashboard() {
   }
 
   function changeInstitute(id) {
+    setQr(null);
+    setEdit(null);
+    setScanOpen(false);
+    setScanResult(null);
     setInstituteId(id);
     setSearch('');
     setPage(1);
@@ -257,15 +294,25 @@ export default function EducationDashboard() {
 
   async function registerStudent() {
     const result = await educationApi.post('/students', {
-      ...studentForm,
+      ...Object.fromEntries(Object.entries(studentForm).filter(([k,v]) => v !== "").map(([k,v]) => [k, ["academicYear","olYear","alYear"].includes(k) ? Number(v) : v])),
       instituteId
     });
 
+    const saved = { ...studentForm, ...result.data.student };
     setStudentForm({
       fullName: '',
       grade: availableGrades[0] || 6,
       guardianName: '',
-      guardianPhone: ''
+      guardianPhone: '',
+      motherPhone: '',
+      fatherPhone: '',
+      motherName: '',
+      fatherName: '',
+      academicYear: '',
+      olYear: '',
+      alYear: '',
+      studentWhatsApp: '',
+
     });
 
     setSearch('');
@@ -274,8 +321,74 @@ export default function EducationDashboard() {
     setMessage(
       `Student registered! ID: ${result.data.student.studentId}`
     );
+    await openQr(saved);
   }
 
+  async function openQr(student) {
+    setScanResult(null); setScanOpen(false); setEdit(null);
+    setQrBusy(true);
+    setQr(null);
+    try {
+      const result = await educationApi.get(
+        `/students/${encodeURIComponent(student.studentId)}/qr`,
+        { params: { instituteId } }
+      );
+      if (!/^data:image\/png;base64,/.test(result.data.qrImage || '')) {
+        throw new Error('QR image unavailable. Please retry from the directory.');
+      }
+      setRecipient(student.guardianPhone || student.motherPhone || student.fatherPhone || student.studentWhatsApp || "");
+      setQr({ student, image: result.data.qrImage });
+    } catch (err) {
+      showError(err);
+    } finally {
+      setQrBusy(false);
+    }
+  }
+
+  function beginEdit(student) {
+    setQr(null); setScanResult(null); setScanOpen(false);
+    setEdit({studentId: student.studentId, ...Object.fromEntries(studentFields.map(([key]) => [key, student[key] ?? '']))});
+  }
+  async function saveEdit() {
+    const {studentId, ...fields} = edit;
+    const updates = Object.fromEntries(Object.entries(fields).map(([key,value]) => [key, yearFields.includes(key) ? (value === '' ? null : Number(value)) : key === 'grade' ? Number(value) : value]));
+    await educationApi.patch(`/students/${encodeURIComponent(studentId)}`, {instituteId, ...updates});
+    setEdit(null); setMessage('Student details updated. Existing QR remains valid.');
+  }
+  async function copyQr() {
+    try {
+      const bytes = Uint8Array.from(atob(qr.image.split(',')[1]), c => c.charCodeAt(0));
+      await navigator.clipboard.write([new ClipboardItem({'image/png': new Blob([bytes], {type:'image/png'})})]);
+      setMessage('QR copied. Open WhatsApp, press Ctrl+V and send.');
+    } catch (err) { downloadQr(); setMessage('Clipboard unavailable. QR downloaded; attach it manually in WhatsApp.'); }
+  }
+  function downloadQr() {
+    const link = document.createElement('a');
+    link.href = qr.image;
+    link.download = `${qr.student.studentId}-QR.png`;
+    link.click();
+  }
+
+  function openWhatsApp() {
+    let phone = String(recipient || '').replace(/[\s()+-]/g, '');
+    if (/^07\d{8}$/.test(phone)) phone = '94' + phone.slice(1);
+    if (!/^947\d{8}$/.test(phone)) {
+      setError('Enter a valid Sri Lankan guardian WhatsApp number.');
+      return;
+    }
+    const message = `Student ID: ${qr.student.studentId}. Student QR card.`;
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
+  }
+
+  async function shareQr() {
+    try {
+      const bytes = Uint8Array.from(atob(qr.image.split(',')[1]), c => c.charCodeAt(0));
+      const file = new File([bytes], `${qr.student.studentId}-QR.png`, {type:'image/png'});
+      if (navigator.canShare?.({files:[file]})) {
+        await navigator.share({files:[file], text:`Student ID: ${qr.student.studentId}`});
+      } else { downloadQr(); openWhatsApp(); }
+    } catch (err) { if (err.name !== 'AbortError') showError(err); }
+  }
   async function enrollStudent() {
     await educationApi.post('/enrollments', {
       instituteId,
@@ -348,7 +461,7 @@ export default function EducationDashboard() {
               aria-current={tab === item ? "page" : undefined}
               key={item}
               onClick={() => {
-                setTab(item);
+                setTab(item); setEdit(null); setScanResult(null); setScanOpen(false); setQr(null);
                 setError('');
                 setMessage('');
               }}
@@ -704,7 +817,8 @@ export default function EducationDashboard() {
                   type="tel"
                   maxLength={20}
                   className={inputStyle}
-                  placeholder="Guardian Phone (Optional)"
+                  required
+                  placeholder="Guardian WhatsApp Number"
                   value={studentForm.guardianPhone}
                   onChange={event =>
                     setStudentForm({
@@ -714,12 +828,41 @@ export default function EducationDashboard() {
                   }
                 />
 
+                {[
+                  ['motherName','Mother Name','text'], ['motherPhone','Mother Phone','tel'],
+                  ['fatherName','Father Name','text'], ['fatherPhone','Father Phone','tel'],
+                  ['studentWhatsApp','Student WhatsApp (optional)','tel'],
+                  ['academicYear','Academic Year','number'], ['olYear','O/L Exam Year','number'], ['alYear','A/L Exam Year','number']
+                ].map(([key,label,type]) => <label key={key} className="text-sm font-medium">{label}<input className={inputStyle} type={type} min={type === 'number' ? 2000 : undefined} max={type === 'number' ? 2100 : undefined} value={studentForm[key]} onChange={e => setStudentForm(prev => ({...prev,[key]:e.target.value}))} /></label>)}
                 <button disabled={busy} className={buttonStyle}>
                   {busy ? 'Saving...' : 'Register Student'}
                 </button>
               </form>
             </section>
 
+            <section className="mb-6 rounded-2xl bg-white p-6 shadow-sm">
+              <h3 className="mb-4 text-xl font-bold">Scan Student QR</h3>
+              <button className={buttonStyle} onClick={() => {setQr(null);setEdit(null);setScanResult(null);setError('');setScanOpen(v=>!v);}}>{scanOpen ? 'Stop Camera' : 'Open Camera'}</button>
+              <div id="student-camera" className="mt-4 max-w-md" />
+              {scanResult && <div className="mt-4 rounded-xl bg-emerald-50 p-4"><h3 className="font-bold">{scanResult.fullName} — {scanResult.studentId}</h3><p>Valid student QR</p><dl className="mt-4 grid gap-3 md:grid-cols-2">{studentFields.map(([key,label]) => <div key={key}><dt className="text-sm text-slate-500">{label}</dt><dd>{scanResult[key] ?? 'Not provided'}</dd></div>)}</dl><button className={buttonStyle} onClick={()=>beginEdit(scanResult)}>Edit Student</button> <button onClick={()=>setScanResult(null)}>Close</button></div>}
+            </section>
+            {edit && <section className="mb-6 rounded-2xl bg-white p-6 shadow-sm"><h3 className="mb-4 text-xl font-bold">Edit Student — {edit.studentId}</h3><form className="grid gap-4 md:grid-cols-2" onSubmit={event=>submit(event,saveEdit)}>{studentFields.map(([key,label])=><label key={key}>{label}{key==='grade'?<select className={inputStyle} value={edit[key]} onChange={e=>setEdit(prev=>({...prev,[key]:Number(e.target.value)}))}>{availableGrades.map(g=><option key={g} value={g}>{g}</option>)}</select>:<input className={inputStyle} required={key==='fullName'} type={yearFields.includes(key)?'number':'text'} min={yearFields.includes(key)?2000:undefined} max={yearFields.includes(key)?2100:undefined} value={edit[key]} onChange={e=>setEdit(prev=>({...prev,[key]:e.target.value}))}/>}</label>)}<button disabled={busy} className={buttonStyle}>Save Changes</button><button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancel</button></form></section>}
+            {qr && (
+              <section className="mb-6 rounded-2xl border border-indigo-100 bg-white p-6 shadow-sm">
+                <h3 className="text-xl font-bold">Student QR Card</h3>
+                <p>{qr.student.fullName} - {qr.student.studentId}</p>
+                <img src={qr.image} alt="Student QR code" className="my-4 h-48 w-48 object-contain" />
+                <label className="block mb-3">WhatsApp recipient<select className={inputStyle} value={recipient} onChange={e=>setRecipient(e.target.value)}>{[['Guardian',qr.student.guardianPhone],['Mother',qr.student.motherPhone],['Father',qr.student.fatherPhone],['Student',qr.student.studentWhatsApp]].filter(([,v])=>v).map(([label,v])=><option key={label} value={v}>{label}: {v}</option>)}</select></label>
+                <div className="flex flex-wrap gap-3">
+                  <button type="button" className={buttonStyle} onClick={shareQr}>Share QR Image</button>
+                  <button type="button" className={buttonStyle} onClick={copyQr}>Copy QR Image</button>
+                  <button type="button" className={buttonStyle} onClick={downloadQr}>Download QR</button>
+                  <button type="button" className="rounded-xl bg-emerald-700 px-5 py-3 font-semibold text-white" onClick={openWhatsApp}>Open WhatsApp</button>
+                  <button type="button" className="rounded-xl border px-4" onClick={() => setQr(null)}>Close</button>
+                </div>
+                <p className="mt-3 text-sm text-slate-500">Copy QR Image, then Open WhatsApp and press Ctrl+V to attach. Share QR Image opens the device share menu if supported. Otherwise download and attach the PNG in the selected WhatsApp chat. Verify the recipient before sending.</p>
+              </section>
+            )}
             <section className="rounded-2xl border border-indigo-100 bg-white p-6 shadow-sm">
               <h3 className="mb-4 text-xl font-bold">
                 Student Directory ({total})
@@ -741,7 +884,7 @@ export default function EducationDashboard() {
                 <table className="w-full text-left text-sm">
                   <thead className="bg-slate-100 text-slate-600">
                     <tr>
-                      {['Student ID', 'Name', 'Grade', 'Status'].map(label => (
+                      {['Student ID', 'Name', 'Grade', 'Status', 'QR Code'].map(label => (
                         <th key={label} className="p-4">{label}</th>
                       ))}
                     </tr>
@@ -756,6 +899,11 @@ export default function EducationDashboard() {
                         <td className="p-4">{student.fullName}</td>
                         <td className="p-4">{student.grade}</td>
                         <td className="p-4">{student.status}</td>
+<td className="p-4">
+  <button type="button" disabled={qrBusy || student.status !== 'active'}
+    className="rounded-lg bg-indigo-600 px-3 py-2 text-white disabled:opacity-40"
+    onClick={() => openQr(student)}>View QR</button> <button type="button" className="rounded-lg border px-3 py-2" onClick={()=>beginEdit(student)}>Edit</button>
+</td>
                       </tr>
                     ))}
                   </tbody>

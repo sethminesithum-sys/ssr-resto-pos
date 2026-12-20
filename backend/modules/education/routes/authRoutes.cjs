@@ -111,10 +111,7 @@ const { requireEducationAuth, requireEducationRole } =
                         ? instituteName.trim()
                         : undefined,
                 role: 'owner',
-                  status: (
-                  process.env.EDUCATION_DEMO_MODE === 'true' &&
-                 connection.name === 'ssr_education_demo'
-            ) ? 'active' : 'pending',
+                status: 'active',
                 emailVerified: false,
                 instituteIds: []
             });

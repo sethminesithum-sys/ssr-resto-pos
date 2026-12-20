@@ -60,6 +60,13 @@ const studentSchema = new mongoose.Schema(
       validate: Number.isInteger
     },
 
+    motherPhone: { type: String, trim: true, match: /^(?:0|\+94)[0-9]{9}$/ },
+    fatherPhone: { type: String, trim: true, match: /^(?:0|\+94)[0-9]{9}$/ },
+    motherName: { type: String, trim: true, maxlength: 150 },
+    fatherName: { type: String, trim: true, maxlength: 150 },
+    academicYear: { type: Number, min: 2000, max: 2100, validate: Number.isInteger },
+    olYear: { type: Number, min: 2000, max: 2100, validate: Number.isInteger },
+    alYear: { type: Number, min: 2000, max: 2100, validate: Number.isInteger },
     qrToken: {
       type: String,
       default: () => randomUUID(),

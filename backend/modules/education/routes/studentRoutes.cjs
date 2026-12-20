@@ -58,6 +58,13 @@ module.exports = function createStudentRoutes(connection) {
             studentWhatsApp: student.studentWhatsApp,
             examType: student.examType,
             examYear: student.examYear,
+            motherPhone: student.motherPhone,
+            fatherPhone: student.fatherPhone,
+            motherName: student.motherName,
+            fatherName: student.fatherName,
+            academicYear: student.academicYear,
+            olYear: student.olYear,
+            alYear: student.alYear,
             status: student.status,
             createdAt: student.createdAt
         };
@@ -73,11 +80,25 @@ module.exports = function createStudentRoutes(connection) {
                 guardianName = '',
                 guardianPhone = '',
                 studentWhatsApp = '',
+                motherPhone,
+                fatherPhone,
+                motherName,
+                fatherName,
+                academicYear,
+                olYear,
+                alYear,
                 examType,
                 examYear
             } = req.body || {};
 
             if (
+                (motherPhone !== undefined && (typeof motherPhone !== "string" || !/^(?:0|\+94)[0-9]{9}$/.test(motherPhone))) ||
+                (fatherPhone !== undefined && (typeof fatherPhone !== "string" || !/^(?:0|\+94)[0-9]{9}$/.test(fatherPhone))) ||
+                (motherName !== undefined && (typeof motherName !== "string" || motherName.length > 150)) ||
+                (fatherName !== undefined && (typeof fatherName !== "string" || fatherName.length > 150)) ||
+                (academicYear !== undefined && (!Number.isInteger(academicYear) || academicYear < 2000 || academicYear > 2100)) ||
+                (olYear !== undefined && (!Number.isInteger(olYear) || olYear < 2000 || olYear > 2100)) ||
+                (alYear !== undefined && (!Number.isInteger(alYear) || alYear < 2000 || alYear > 2100)) ||
                 typeof studentWhatsApp !== 'string' ||
 studentWhatsApp.length > 20 ||
 (
@@ -155,6 +176,13 @@ const student = await Student.create({
     guardianName: guardianName.trim() || undefined,
     guardianPhone: guardianPhone.trim() || undefined,
     studentWhatsApp: studentWhatsApp.trim() || undefined,
+    motherPhone,
+    fatherPhone,
+    motherName,
+    fatherName,
+    academicYear,
+    olYear,
+    alYear,
     examType,
     examYear
 });
@@ -185,6 +213,18 @@ const student = await Student.create({
         }
     });
 
+    router.post('/scan', async (req, res) => {
+        try {
+            const { instituteId, token } = req.body || {};
+            const institute = await findOwnedInstitute(req, instituteId);
+            if (!institute) return res.status(404).json({error: 'Institute not found.'});
+            if (typeof token !== 'string' || !/^[a-f0-9-]{36}$/i.test(token)) return res.status(400).json({error: 'Invalid QR code.'});
+            const student = await Student.findOne({instituteId: institute.instituteId, qrToken: token, status: 'active'}).lean();
+            if (!student) return res.status(404).json({error: 'Student not found.'});
+            res.set('Cache-Control', 'no-store');
+            return res.json({success: true, student: publicStudent(student)});
+        } catch (error) { return res.status(500).json({error: 'Scan failed.'}); }
+    });
     // List and Search Students
     router.get('/', async (req, res) => {
         try {
@@ -319,7 +359,7 @@ const student = await Student.create({
                 'guardianPhone',
                 'studentWhatsApp',
                 'examType',
-                'examYear'
+                'examYear', 'academicYear', 'olYear', 'alYear', 'motherName', 'fatherName', 'motherPhone', 'fatherPhone'
             ];
 
             const fields = Object.keys(updates);
@@ -355,7 +395,7 @@ const student = await Student.create({
                     continue;
                 }
 
-                if (field === 'examYear') {
+                if (['examYear','academicYear','olYear','alYear'].includes(field)) {
                     if (value === null) {
                         unset[field] = 1;
                         continue;
@@ -404,7 +444,7 @@ const student = await Student.create({
 
                 if (
                     field === 'guardianPhone' ||
-                    field === 'studentWhatsApp'
+                    field === 'studentWhatsApp' || field === 'motherPhone' || field === 'fatherPhone'
                 ) {
                     if (
                         cleaned &&
