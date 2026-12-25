@@ -18,3 +18,25 @@ export function matchesCohort(item, grade, exam, year) {
   const cohort = /^(O\/L|A\/L) (\d{4})(?: - |$)/.exec(item.batch || '');
   return !cohort || (cohort[1] === examText(exam) && Number(cohort[2]) === Number(year));
 }
+
+export function parseClassCohort(item) {
+  const match = /^(O\/L|A\/L) (\d{4})(?: - (.*))?$/.exec(item?.batch || '');
+  return match && validExamYear(match[2]) ? {
+    examType: match[1] === 'A/L' ? 'AL' : 'OL',
+    examYear: match[2],
+    batch: match[3] || 'Main'
+  } : null;
+}
+
+export function registrationClasses(classes, form) {
+  return classes.filter(c => c.status === 'active' && Number(c.grade) === Number(form.grade) &&
+    (!validExamYear(form.examYear) || matchesCohort(c, form.grade, form.examType, form.examYear)));
+}
+
+export function selectRegistrationClass(classes, form, classId) {
+  if (!classId) return {...form,classId:''};
+  const cls=registrationClasses(classes,form).find(c=>c.classId===classId);
+  if(!cls) return {...form,classId:''};
+  const cohort=parseClassCohort(cls);
+  return {...form,classId,...(cohort ? {examType:cohort.examType,examYear:cohort.examYear} : {})};
+}

@@ -742,6 +742,9 @@ app.use(
 );
 
 console.log('EDUCATION CLASS API READY');
+const createClassEditRoutes = require('./modules/education/routes/classEditRoutes.cjs');
+
+app.use('/api/education/class-edits', createClassEditRoutes(educationConnection));
 const createStudentRoutes = require(
     './modules/education/routes/studentRoutes.cjs'
 );

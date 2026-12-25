@@ -10,7 +10,10 @@ import MonthlyFeesPanel from './MonthlyFeesPanel';
 import ClassRosterPanel from './ClassRosterPanel';
 import UnpaidStudentsPanel from './UnpaidStudentsPanel';
 import ClassAnalyticsPanel from './ClassAnalyticsPanel';
-import { validExamYear, defaultExam, examText, classLabel, studentExamLabel, matchesCohort } from './educationCohorts';
+import { validExamYear, defaultExam, examText, classLabel, studentExamLabel, matchesCohort, parseClassCohort, registrationClasses, selectRegistrationClass } from './educationCohorts';
+import { getAllStudents } from './educationDirectory';
+import { pngBytes, cardPath, makeQrZip } from './educationQrZip';
+import ClassEditPanel from './ClassEditPanel';
 
 const navigation = [
   { key: 'Overview', label: 'Overview', icon: LayoutDashboard },
@@ -43,6 +46,9 @@ export default function EducationDashboard() {
   const navigate = useNavigate();
 
   const [edit, setEdit] = useState(null);
+  const [classEdit, setClassEdit] = useState(null);
+  const [gradeFilter, setGradeFilter] = useState('');
+  const [bulkQrProgress, setBulkQrProgress] = useState(null);
   const [scanOpen, setScanOpen] = useState(false);
   const [scanResult, setScanResult] = useState(null);
   const [recipient, setRecipient] = useState('');
@@ -130,6 +136,7 @@ export default function EducationDashboard() {
   );
 
   const availableGrades = selectedInstitute?.grades || grades;
+  const selectableRegistrationClasses = registrationClasses(classes, studentForm);
   const cardTitle = account?.accountType === 'individual_teacher' ? account?.name : selectedInstitute?.name || account?.name;
   const cardSubjects = [...new Set(classes.filter(c => c.status === 'active').map(c => c.subject).filter(Boolean))];
   const cardSubject = cardSubjects.length === 1 ? cardSubjects[0] : '';
@@ -206,21 +213,24 @@ export default function EducationDashboard() {
       return;
     }
 
+    const controller = new AbortController();
     setDataLoading(true);
     setDataFailed(false);
     async function loadData() {
       try {
+        const allForEnrollment = tab === 'Enrollments';
+        const directory = allForEnrollment
+          ? getAllStudents(educationApi, {instituteId, search, grade:gradeFilter, signal:controller.signal})
+              .then(students => ({data:{students,total:students.length,totalPages:1}}))
+          : educationApi.get('/students', {
+              params: { instituteId, search, page, ...(gradeFilter ? {grade:gradeFilter} : {}) },
+              signal:controller.signal
+            });
         const [classResult, studentResult, enrollmentResult] =
           await Promise.all([
-            educationApi.get('/classes', {
-              params: { instituteId }
-            }),
-            educationApi.get('/students', {
-              params: { instituteId, search, page }
-            }),
-            educationApi.get('/enrollments', {
-              params: { instituteId }
-            })
+            educationApi.get('/classes', {params:{instituteId},signal:controller.signal}),
+            directory,
+            educationApi.get('/enrollments', {params:{instituteId},signal:controller.signal})
           ]);
 
         if (!active) return;
@@ -243,9 +253,10 @@ export default function EducationDashboard() {
 
     return () => {
       active = false;
+      controller.abort();
       clearTimeout(timer);
     };
-  }, [instituteId, search, page, refresh]);
+  }, [instituteId, tab, search, gradeFilter, page, refresh]);
 
   async function submit(event, action) {
     event.preventDefault();
@@ -267,12 +278,14 @@ export default function EducationDashboard() {
   function goTo(item) {
     if (busy || qrBusy || item === tab) return;
     setTab(item);
-    setEdit(null); setScanResult(null); setScanOpen(false); setQr(null);
+    setEdit(null); setClassEdit(null); setScanResult(null); setScanOpen(false); setQr(null);
     setError(''); setMessage('');
-    if (item === 'Overview') { setSearch(''); setPage(1); setEnrollmentForm({ studentId: '', classId: '' }); }
+    setSearch(''); setGradeFilter(''); setPage(1);
+    setEnrollmentForm({ studentId: '', classId: '' });
   }
 
   function changeInstitute(id) {
+    setClassEdit(null); setGradeFilter('');
     setQr(null);
     setEdit(null);
     setScanOpen(false);
@@ -308,6 +321,7 @@ export default function EducationDashboard() {
     const institute = result.data.institute;
 
     setInstitutes(previous => [institute, ...previous]);
+    setGradeFilter(''); setClassEdit(null);
     setQr(null); setEdit(null); setScanOpen(false); setScanResult(null);
     setClasses([]); setStudents([]); setEnrollments([]); setTotal(0); setTotalPages(0);
     setInstituteId(institute.instituteId);
@@ -387,9 +401,10 @@ export default function EducationDashboard() {
       try {
         const enrolled=await educationApi.post('/enrollments',{instituteId,studentId:saved.studentId,classId});
         if(!enrolled.data.success)throw new Error('Enrollment not confirmed');
-        enrollmentMessage=' and enrolled in the class';
+        enrollmentMessage=' and enrolled in '+chosenClass.name;
       } catch(e) {
-        enrollmentMessage='. Class enrollment not confirmed — check Enrollments before retrying. Do not register the student again';
+        if(e.response?.status===401){logout();return;}
+        setError('Student '+saved.studentId+' was registered; class enrollment was not confirmed. Check Enrollments before retrying. Do not register again.');
       }
     }
     setMessage('Student registered'+enrollmentMessage+'! ID: '+saved.studentId);
@@ -453,6 +468,37 @@ export default function EducationDashboard() {
     link.href = qr.image;
     link.download = `${qr.student.studentId}-QR.png`;
     link.click();
+  }
+
+  async function downloadAllQrCards() {
+    if (!instituteId || busy || qrBusy || dataLoading || dataFailed) return;
+    const scope = gradeFilter ? 'Grade '+gradeFilter : 'all grades';
+    if(!window.confirm('Download existing active student QR cards for '+scope+' in this institute? The ZIP contains private student names and attendance credentials. Store it securely.'))return;
+    setQrBusy(true);setError('');setMessage('');
+    setBulkQrProgress({done:0,total:0});
+    try {
+      const list = (await getAllStudents(educationApi,{instituteId,grade:gradeFilter}))
+        .filter(s=>s.status==='active');
+      if (!list.length) throw new Error('No active students in the selected grade scope.');
+      if (list.length > 1000) throw new Error('More than 1000 active students. Download one grade at a time.');
+      setBulkQrProgress({done:0,total:list.length});
+      const entries=[];
+      for (const student of list) {
+        const result = await educationApi.get('/students/'+encodeURIComponent(student.studentId)+'/qr',{params:{instituteId}});
+        if(!result.data?.success || result.data.studentId!==student.studentId)throw new Error('QR unavailable for '+student.studentId+'. No incomplete archive was downloaded.');
+        pngBytes(result.data.qrImage); // validate original QR response
+        const card = await createNamedCard({student,image:result.data.qrImage});
+        entries.push({name:cardPath(student),bytes:pngBytes(card)});
+        setBulkQrProgress({done:entries.length,total:list.length});
+      }
+      const url=URL.createObjectURL(makeQrZip(entries));
+      const a=document.createElement('a');a.href=url;
+      a.download='SSR-'+(gradeFilter?'Grade-'+gradeFilter:'All-Grades')+'-QR-Cards.zip';
+      document.body.appendChild(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),60000);
+      setMessage('Generated '+entries.length+' QR cards in one ZIP, sorted into grade folders.');
+    } catch(e) { showError(e); }
+    finally {setBulkQrProgress(null);setQrBusy(false);}
   }
 
   async function createNamedCard(current) {
@@ -547,10 +593,13 @@ export default function EducationDashboard() {
     } catch (err) { if (err.name !== 'AbortError') showError(err); }
   }
   async function enrollStudent() {
-    await educationApi.post('/enrollments', {
+    if(dataLoading || dataFailed || !selectedStudent || selectedStudent.status!=='active' ||
+       !matchingClasses.some(c=>c.classId===enrollmentForm.classId))throw new Error('Choose a valid student and matching class.');
+    const result = await educationApi.post('/enrollments', {
       instituteId,
       ...enrollmentForm
     });
+    if(!result.data?.success)throw new Error('Enrollment not confirmed.');
 
     setEnrollmentForm({
       studentId: '',
@@ -564,11 +613,12 @@ export default function EducationDashboard() {
     student => student.studentId === enrollmentForm.studentId
   );
 
-  const matchingClasses = classes.filter(
-    item =>
-      item.status === 'active' &&
-      item.grade === selectedStudent?.grade
-  );
+  const matchingClasses = classes.filter(item => {
+    if(item.status !== 'active' || !selectedStudent || Number(item.grade)!==Number(selectedStudent.grade))return false;
+    const studentCohort = studentExamLabel(selectedStudent);
+    const classCohort = parseClassCohort(item);
+    return !classCohort || !studentCohort || studentCohort===examText(classCohort.examType)+' '+classCohort.examYear;
+  });
 
   if (loading) {
     return (
@@ -599,7 +649,7 @@ export default function EducationDashboard() {
             <h1 className="text-base font-bold leading-tight">SSR Tech Solutions</h1>
             <p className="mt-1 text-xs text-slate-400">Education management</p>
           </div>
-          <button onClick={logout} aria-label="Sign out" title="Sign out" className="ml-auto rounded-lg p-2 text-slate-300 hover:bg-slate-800 lg:hidden"><LogOut size={20}/></button>
+          <button onClick={logout} disabled={busy || qrBusy} aria-label="Sign out" title="Sign out" className="ml-auto rounded-lg p-2 text-slate-300 hover:bg-slate-800 lg:hidden"><LogOut size={20}/></button>
         </div>
 
         <nav aria-label="Education navigation" className="flex gap-1 overflow-x-auto pb-2 lg:flex-col lg:overflow-visible">
@@ -618,7 +668,7 @@ export default function EducationDashboard() {
         <div className="mt-auto hidden border-t border-slate-700 pt-5 lg:block">
           <p className="truncate text-sm font-semibold">{account.name}</p>
           <p className="mt-1 text-xs capitalize text-slate-400">{account.role}</p>
-          <button onClick={logout} className="mt-4 flex w-full items-center gap-3 rounded-lg px-2 py-2 text-sm text-slate-300 hover:bg-slate-800"><LogOut size={17}/> Sign out</button>
+          <button onClick={logout} disabled={busy || qrBusy} className="mt-4 flex w-full items-center gap-3 rounded-lg px-2 py-2 text-sm text-slate-300 hover:bg-slate-800"><LogOut size={17}/> Sign out</button>
         </div>
       </aside>
 
@@ -913,6 +963,15 @@ export default function EducationDashboard() {
               </button>
             </form>
 
+            {classEdit && <ClassEditPanel key={classEdit.classId} item={classEdit} instituteId={instituteId} grades={availableGrades}
+              onCancel={()=>setClassEdit(null)} busy={busy}
+              onUpdate={async (event,updates)=>{
+                await submit(event,async()=>{
+                  const result=await educationApi.patch('/class-edits/'+encodeURIComponent(classEdit.classId),{instituteId,...updates});
+                  if(!result.data?.success)throw new Error('Class update not confirmed.');
+                  setClassEdit(null);setMessage('Class updated successfully.');
+                });
+              }}/>}
             <div className="mt-8 grid gap-4 md:grid-cols-2">
               {(!dataLoading && !dataFailed ? classes : []).map(item => (
                 <div key={item.classId} className="rounded-xl border border-slate-200 p-5">
@@ -923,7 +982,10 @@ export default function EducationDashboard() {
                   <p className="mt-2 font-semibold text-blue-600">
                     LKR {Number.isFinite(item.monthlyFeeCents) ? (item.monthlyFeeCents / 100).toLocaleString('en-LK', {maximumFractionDigits:2}) : '—'} / month
                   </p>
-                  {item.status==='active' && <button type="button" className="mt-4 rounded-lg border px-3 py-2 text-sm font-semibold text-blue-700" onClick={()=>{setRosterClassId(item.classId);goTo('Roster');}}>Student list / PDF</button>}
+                  {item.status==='active' && <div className="mt-4 flex flex-wrap gap-2">
+                    <button type="button" disabled={busy} className="rounded-lg border px-3 py-2 text-sm font-semibold text-blue-700" onClick={()=>{setRosterClassId(item.classId);goTo('Roster');}}>Student list / PDF</button>
+                    <button type="button" disabled={busy} className="rounded-lg bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-700" onClick={()=>setClassEdit(item)}>Edit class</button>
+                  </div>}
                 </div>
               ))}
             </div>
@@ -981,11 +1043,12 @@ export default function EducationDashboard() {
                   <input required className={inputStyle} type="number" min="2000" max="2100" step="1" placeholder="e.g. 2027" value={studentForm.examYear} onChange={e=>setStudentForm(v=>({...v,examYear:e.target.value,classId:''}))}/>
                 </label>
                 <label className="text-sm font-medium md:col-span-2">Enroll in a class (optional)
-                  <select className={inputStyle} value={studentForm.classId} disabled={!validExamYear(studentForm.examYear)||dataLoading||dataFailed} onChange={e=>setStudentForm(v=>({...v,classId:e.target.value}))}>
+                  <select className={inputStyle} value={studentForm.classId} disabled={busy||dataLoading||dataFailed} onChange={e=>setStudentForm(v=>selectRegistrationClass(classes,v,e.target.value))}>
                     <option value="">Register only — enroll later</option>
-                    {classes.filter(c=>matchesCohort(c,studentForm.grade,studentForm.examType,studentForm.examYear)).map(c=><option key={c.classId} value={c.classId}>{classLabel(c)}</option>)}
+                    {selectableRegistrationClasses.map(c=><option key={c.classId} value={c.classId}>{classLabel(c)}</option>)}
                   </select>
-                  <span className="mt-1 block text-xs text-slate-500">Shows matching grade and exam batch, plus older classes without an exam batch.</span>
+                  <span className="mt-1 block text-xs text-slate-500">Choose a class from the selected grade. A recorded exam batch fills the exam type and year automatically.</span>
+                  {!dataLoading&&!dataFailed&&!selectableRegistrationClasses.length&&<span className="mt-1 block text-sm text-amber-700">No matching active class. Create a class for this grade/batch in Classes &amp; Fees first, or register only.</span>}
                 </label>
                 <input
                   maxLength={150}
@@ -1022,7 +1085,7 @@ export default function EducationDashboard() {
                   ['academicYear','Academic Year','number']
                 ].map(([key,label,type]) => <label key={key} className="text-sm font-medium">{label}<input className={inputStyle} type={type} min={type === 'number' ? 2000 : undefined} max={type === 'number' ? 2100 : undefined} value={studentForm[key]} onChange={e => setStudentForm(prev => ({...prev,[key]:e.target.value}))} /></label>)}
                 <button disabled={busy} className={buttonStyle}>
-                  {busy ? 'Saving...' : 'Register Student'}
+                  {busy ? 'Saving...' : studentForm.classId ? 'Register & Enroll Student' : 'Register Student'}
                 </button>
               </form>
             </section>
@@ -1068,10 +1131,25 @@ export default function EducationDashboard() {
             <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <h3 className="text-xl font-semibold">Student Directory ({dataLoading || dataFailed ? '—' : total})</h3>
-                <div className="flex flex-wrap gap-2"><button type="button" onClick={()=>{setRosterClassId('all');goTo('Roster');}} disabled={busy||qrBusy} className="rounded-lg border px-4 py-3 text-sm font-semibold text-blue-700">Student Details PDF</button><button onClick={() => goTo('Register')} disabled={busy || qrBusy} className={buttonStyle}>+ Register Student</button></div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={()=>{setRosterClassId('all');goTo('Roster');}} disabled={busy||qrBusy} className="rounded-lg border px-4 py-3 text-sm font-semibold text-blue-700">Student Details PDF</button>
+                  <button type="button" disabled={busy||qrBusy||dataLoading||dataFailed} className="rounded-lg border px-4 py-3 text-sm font-semibold text-blue-700" onClick={downloadAllQrCards}>{gradeFilter?'Download Grade '+gradeFilter+' QR ZIP':'Download All QR ZIP'}</button>
+                  <button onClick={() => goTo('Register')} disabled={busy || qrBusy} className={buttonStyle}>+ Register Student</button>
+                </div>
               </div>
               {dataLoading && <p className="mb-3 text-sm text-slate-500">Loading student records…</p>}
+              {bulkQrProgress && <div role="status" className="mb-4 rounded-lg bg-blue-50 p-4 text-sm font-medium text-blue-800">
+                {bulkQrProgress.total ? 'Generating QR cards: '+bulkQrProgress.done+' / '+bulkQrProgress.total : 'Loading all active student records…'}
+                {bulkQrProgress.total>0&&<progress className="mt-2 block w-full" value={bulkQrProgress.done} max={bulkQrProgress.total}/>}
+              </div>}
+              <div className="mb-4 flex flex-wrap gap-2" aria-label="Filter students by grade">
+                {['',...grades].map(g=><button key={g||'all'} type="button" disabled={busy||qrBusy} aria-pressed={String(g)===gradeFilter}
+                  onClick={()=>{setGradeFilter(String(g));setPage(1);setEnrollmentForm({studentId:'',classId:''});setEdit(null);}}
+                  className={`rounded-lg border px-3 py-2 text-sm font-medium ${String(g)===gradeFilter?'border-blue-700 bg-blue-700 text-white':'border-slate-200 bg-white text-slate-700'}`}>{g?'Grade '+g:'All grades'}</button>)}
+              </div>
+              <p className="mb-3 text-xs text-slate-500">QR ZIP includes all active students in the selected grade scope, not just the current search or page.</p>
               <input
+                disabled={busy||qrBusy}
                 className={inputStyle}
                 placeholder="Search by name or student ID..."
                 maxLength={150}
@@ -1100,7 +1178,7 @@ export default function EducationDashboard() {
                           {student.studentId}
                         </td>
                         <td className="p-4">{student.fullName}</td>
-                        <td className="p-4">{student.grade}</td>
+                        <td className="p-4"><span className="rounded-md bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-800">Grade {student.grade}</span></td>
                         <td className="p-4">{studentExamLabel(student) || 'Not recorded'}</td>
                         <td className="p-4"><span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-medium capitalize">{student.status}</span></td>
 <td className="p-4">
@@ -1122,7 +1200,7 @@ export default function EducationDashboard() {
 
               <div className="mt-5 flex items-center justify-between gap-3">
                 <button
-                  disabled={dataLoading || dataFailed || page <= 1}
+                  disabled={busy || qrBusy || dataLoading || dataFailed || page <= 1}
                   className="rounded-lg border px-4 py-2 disabled:opacity-40"
                   onClick={() => setPage(value => value - 1)}
                 >
@@ -1134,7 +1212,7 @@ export default function EducationDashboard() {
                 </span>
 
                 <button
-                  disabled={dataLoading || dataFailed || page >= totalPages}
+                  disabled={busy || qrBusy || dataLoading || dataFailed || page >= totalPages}
                   className="rounded-lg border px-4 py-2 disabled:opacity-40"
                   onClick={() => setPage(value => value + 1)}
                 >
@@ -1151,8 +1229,17 @@ export default function EducationDashboard() {
               Enroll Student in Class
             </h3>
 
-            <input
-              className={`${inputStyle} mb-4`}
+            <div className="mb-4 grid gap-3 sm:grid-cols-2">
+              <label className="text-sm font-medium">Grade
+                <select className={inputStyle} value={gradeFilter} disabled={busy||qrBusy} onChange={e=>{setGradeFilter(e.target.value);setPage(1);setEnrollmentForm({studentId:'',classId:''});}}>
+                  <option value="">All grades (6–13)</option>{grades.map(g=><option key={g} value={g}>Grade {g}</option>)}
+                </select>
+              </label>
+              <label className="text-sm font-medium">Find student
+              <input
+              className={inputStyle}
+              disabled={busy||qrBusy}
+              maxLength={150}
               placeholder="Find student by name or ID"
               value={search}
               onChange={event => {
@@ -1161,6 +1248,8 @@ export default function EducationDashboard() {
                 setEnrollmentForm({ studentId: '', classId: '' });
               }}
             />
+            </label></div>
+            <p className="mb-4 text-sm text-slate-600">{dataLoading?'Loading all matching students…':dataFailed?'Student list unavailable. Refresh to retry.':students.filter(s=>s.status==='active').length+' active students available'}</p>
 
             <form
               className="grid gap-4"
@@ -1170,6 +1259,7 @@ export default function EducationDashboard() {
                 required
                 className={inputStyle}
                 value={enrollmentForm.studentId}
+                disabled={busy||dataLoading||dataFailed}
                 onChange={event =>
                   setEnrollmentForm({
                     studentId: event.target.value,
@@ -1178,17 +1268,19 @@ export default function EducationDashboard() {
                 }
               >
                 <option value="">Select Student</option>
-                {students.filter(item => item.status === 'active').map(item => (
-                  <option key={item.studentId} value={item.studentId}>
-                    {item.fullName} - {item.studentId}
-                  </option>
-                ))}
+                {!dataLoading&&!dataFailed&&grades.map(g=>{
+                  const group=students.filter(item=>item.status==='active'&&Number(item.grade)===g);
+                  return group.length>0?<optgroup key={g} label={'Grade '+g+' ('+group.length+')'}>
+                    {group.map(item=><option key={item.studentId} value={item.studentId}>{item.fullName} — {item.studentId}</option>)}
+                  </optgroup>:null;
+                })}
               </select>
 
               <select
                 required
                 className={inputStyle}
                 value={enrollmentForm.classId}
+                disabled={busy||dataLoading||dataFailed||!selectedStudent}
                 onChange={event =>
                   setEnrollmentForm({
                     ...enrollmentForm,
