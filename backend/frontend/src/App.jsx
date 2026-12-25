@@ -1,12 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+
 import LandingPage from './pages/LandingPage';
+import UnifiedRegister from './pages/UnifiedRegister';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import VerifyEmail from './pages/VerifyEmail';
 import SubscriptionPlans from './pages/SubscriptionPlans';
 import Dashboard from './pages/Dashboard';
+import SuperAdmin from './pages/SuperAdmin';
 import AdminPanel from './pages/AdminPanel';
+
 import EducationRegister from './education/EducationRegister';
 import EducationLogin from './education/EducationLogin';
 import EducationDashboard from './education/EducationDashboard';
@@ -140,6 +144,7 @@ function App() {
     <Router>
       <Routes>
         <Route path="/" element={<LandingPage />} />
+        <Route path="/get-started" element={<UnifiedRegister />} />
         <Route path="/register" element={<Register />} />
         <Route path="/verify-email" element={<VerifyEmail />} />
         <Route path="/login" element={<Login />} />
@@ -155,6 +160,7 @@ function App() {
 
         {/* 🚀 Master Admin Panel Route */}
         <Route path="/admin" element={<AdminPanel />} />
+        <Route path="/super-admin" element={<SuperAdmin />} />
         {/* Education Module Routes */}
 <Route
   path="/education/register"

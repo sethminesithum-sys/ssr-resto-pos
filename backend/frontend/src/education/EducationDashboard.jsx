@@ -3,19 +3,41 @@ import { Html5Qrcode } from 'html5-qrcode';
 import React, { useEffect, useState } from 'react';
 import { motion, MotionConfig } from 'motion/react';
 import { useNavigate } from 'react-router-dom';
+import { LayoutDashboard, Building2, GraduationCap, Users, UserPlus, QrCode, ClipboardList, LogOut, RefreshCw, ChevronRight, CreditCard, BarChart3, AlertCircle } from 'lucide-react';
 import educationApi, { clearEducationToken } from './educationApi';
+import AttendancePanel from './AttendancePanel';
+import MonthlyFeesPanel from './MonthlyFeesPanel';
+import ClassRosterPanel from './ClassRosterPanel';
+import UnpaidStudentsPanel from './UnpaidStudentsPanel';
+import ClassAnalyticsPanel from './ClassAnalyticsPanel';
+import { validExamYear, defaultExam, examText, classLabel, studentExamLabel, matchesCohort } from './educationCohorts';
 
-const symbols = { Overview: '▦', Institutes: '▤', Classes: '▥', Students: '♙', Enrollments: '✓' };
+const navigation = [
+  { key: 'Overview', label: 'Overview', icon: LayoutDashboard },
+  { key: 'Institutes', label: 'Institutes', icon: Building2 },
+  { key: 'Classes', label: 'Classes & Fees', icon: GraduationCap },
+  { key: 'Students', label: 'Students', icon: Users },
+  { key: 'Register', label: 'Register Student', icon: UserPlus },
+  { key: 'Scanner', label: 'QR Scanner', icon: QrCode },
+  { key: 'Attendance', label: 'Attendance', icon: ClipboardList },
+  { key: 'Payments', label: 'Monthly Fees', icon: CreditCard },
+  { key: 'Unpaid', label: 'Unpaid Students', icon: AlertCircle },
+  { key: 'Analytics', label: 'Analytics', icon: BarChart3 },
+  { key: 'Roster', label: 'Class Student Lists', icon: ClipboardList },
+  { key: 'Enrollments', label: 'Enrollments', icon: ClipboardList },
+  { key: 'Smart Cards', label: 'Smart Cards', icon: CreditCard }
+];
+const pageNames = Object.fromEntries(navigation.map(({ key, label }) => [key, label]));
 
 const studentFields = [['fullName','Student name'],['grade','Grade'],['academicYear','Academic year'],['olYear','O/L year'],['alYear','A/L year'],['motherName','Mother name'],['motherPhone','Mother phone'],['fatherName','Father name'],['fatherPhone','Father phone'],['guardianName','Guardian name'],['guardianPhone','Guardian phone'],['studentWhatsApp','Student WhatsApp']];
 const yearFields = ["academicYear","olYear","alYear"];
 const grades = [6, 7, 8, 9, 10, 11, 12, 13];
 
 const inputStyle =
-  'w-full rounded-xl border border-slate-200 bg-white px-4 py-3 outline-none transition-all duration-200 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-400';
+  'w-full rounded-lg border border-slate-300 bg-white px-3 py-3 outline-none transition-all duration-200 focus:ring-2 focus:ring-blue-500 focus:border-blue-400';
 
 const buttonStyle =
-  'rounded-xl bg-indigo-600 px-5 py-3 font-semibold text-white shadow-md shadow-indigo-200 transition-all duration-200 hover:bg-indigo-700 hover:-translate-y-0.5 disabled:opacity-50 disabled:transform-none';
+  'rounded-lg bg-blue-700 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-50';
 
 export default function EducationDashboard() {
   const navigate = useNavigate();
@@ -33,9 +55,12 @@ export default function EducationDashboard() {
   const [enrollments, setEnrollments] = useState([]);
 
   const [instituteId, setInstituteId] = useState('');
-  const [tab, setTab] = useState('Students');
+  const [tab, setTab] = useState('Overview');
+  const [rosterClassId,setRosterClassId] = useState('');
+  const [dataLoading, setDataLoading] = useState(false);
+  const [dataFailed, setDataFailed] = useState(false);
   useEffect(() => {
-    if (!scanOpen || !instituteId || tab !== 'Students') return;
+    if (!scanOpen || !instituteId || tab !== 'Scanner') return;
     const scanner = new Html5Qrcode('student-camera');
     let cancelled = false, found = false;
     const started = scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 220 }, async token => {
@@ -70,6 +95,8 @@ export default function EducationDashboard() {
     subject: '',
     grade: 6,
     batch: 'Main',
+    examType: 'OL',
+    examYear: '',
     monthlyFee: '',
     type: 'physical'
   });
@@ -77,6 +104,9 @@ export default function EducationDashboard() {
   const [studentForm, setStudentForm] = useState({
     fullName: '',
     grade: 6,
+    examType: 'OL',
+    examYear: '',
+    classId: '',
     guardianName: '',
     guardianPhone: '',
       motherPhone: '',
@@ -100,6 +130,14 @@ export default function EducationDashboard() {
   );
 
   const availableGrades = selectedInstitute?.grades || grades;
+  const cardTitle = account?.accountType === 'individual_teacher' ? account?.name : selectedInstitute?.name || account?.name;
+  const cardSubjects = [...new Set(classes.filter(c => c.status === 'active').map(c => c.subject).filter(Boolean))];
+  const cardSubject = cardSubjects.length === 1 ? cardSubjects[0] : '';
+  function examLabel(student) {
+    const label = studentExamLabel(student);
+    return label ? 'G.C.E. ' + label : '';
+  }
+
 
   function logout() {
     clearEducationToken();
@@ -136,6 +174,9 @@ export default function EducationDashboard() {
 
         if (first) {
           setInstituteId(first.instituteId);
+          const grade = first.grades?.[0] || 6;
+          setClassForm(v => ({...v, grade, examType:defaultExam(grade), examYear:''}));
+          setStudentForm(v => ({...v, grade, examType:defaultExam(grade), examYear:'', classId:''}));
         }
       } catch (err) {
         if (active) showError(err);
@@ -155,6 +196,8 @@ export default function EducationDashboard() {
     let active = true;
 
     if (!instituteId) {
+      setDataLoading(false);
+      setDataFailed(false);
       setClasses([]);
       setStudents([]);
       setEnrollments([]);
@@ -163,6 +206,8 @@ export default function EducationDashboard() {
       return;
     }
 
+    setDataLoading(true);
+    setDataFailed(false);
     async function loadData() {
       try {
         const [classResult, studentResult, enrollmentResult] =
@@ -188,7 +233,9 @@ export default function EducationDashboard() {
           enrollmentResult.data.enrollments || []
         );
       } catch (err) {
-        if (active) showError(err);
+        if (active) { setDataFailed(true); showError(err); }
+      } finally {
+        if (active) setDataLoading(false);
       }
     }
 
@@ -217,12 +264,22 @@ export default function EducationDashboard() {
     }
   }
 
+  function goTo(item) {
+    if (busy || qrBusy || item === tab) return;
+    setTab(item);
+    setEdit(null); setScanResult(null); setScanOpen(false); setQr(null);
+    setError(''); setMessage('');
+    if (item === 'Overview') { setSearch(''); setPage(1); setEnrollmentForm({ studentId: '', classId: '' }); }
+  }
+
   function changeInstitute(id) {
     setQr(null);
     setEdit(null);
     setScanOpen(false);
     setScanResult(null);
+    setDataLoading(Boolean(id)); setDataFailed(false);
     setInstituteId(id);
+    setRosterClassId('');
     setSearch('');
     setPage(1);
     setClasses([]);
@@ -237,8 +294,8 @@ export default function EducationDashboard() {
 
     const grade = institute?.grades?.[0] || 6;
 
-    setClassForm(previous => ({ ...previous, grade }));
-    setStudentForm(previous => ({ ...previous, grade }));
+    setClassForm(previous => ({ ...previous, grade, examType:defaultExam(grade), examYear:'' }));
+    setStudentForm(previous => ({ ...previous, grade, examType:defaultExam(grade), examYear:'', classId:'' }));
     setEnrollmentForm({ studentId: '', classId: '' });
   }
 
@@ -251,7 +308,11 @@ export default function EducationDashboard() {
     const institute = result.data.institute;
 
     setInstitutes(previous => [institute, ...previous]);
+    setQr(null); setEdit(null); setScanOpen(false); setScanResult(null);
+    setClasses([]); setStudents([]); setEnrollments([]); setTotal(0); setTotalPages(0);
     setInstituteId(institute.instituteId);
+    setRosterClassId('');
+    setStudentForm(v=>({...v,classId:''}));
     setSearch('');
     setPage(1);
     setEnrollmentForm({ studentId: '', classId: '' });
@@ -266,7 +327,10 @@ export default function EducationDashboard() {
   }
 
   async function createClass() {
-    const { monthlyFee, ...details } = classForm;
+    const { monthlyFee, examType, examYear, batch, ...details } = classForm;
+    if (!['OL','AL'].includes(examType) || !validExamYear(examYear)) throw new Error('Choose the exam type and year.');
+    const cohortBatch = examText(examType)+' '+Number(examYear)+' - '+batch.trim();
+    if (!batch.trim() || cohortBatch.length > 100) throw new Error('Enter a shorter batch name.');
 
     const fee = Number(monthlyFee);
 
@@ -276,15 +340,18 @@ export default function EducationDashboard() {
 
     await educationApi.post('/classes', {
       ...details,
+      batch: cohortBatch,
       instituteId,
       monthlyFeeCents: Math.round(fee * 100)
     });
 
     setClassForm({
       name: '',
-      subject: '',
+      subject: details.subject,
       grade: availableGrades[0] || 6,
       batch: 'Main',
+      examType: defaultExam(availableGrades[0] || 6),
+      examYear: '',
       monthlyFee: '',
       type: 'physical'
     });
@@ -293,34 +360,39 @@ export default function EducationDashboard() {
   }
 
   async function registerStudent() {
-    const result = await educationApi.post('/students', {
-      ...Object.fromEntries(Object.entries(studentForm).filter(([k,v]) => v !== "").map(([k,v]) => [k, ["academicYear","olYear","alYear"].includes(k) ? Number(v) : v])),
+    const {classId, examType, examYear, olYear, alYear, ...details} = studentForm;
+    if (!['OL','AL'].includes(examType) || !validExamYear(examYear)) throw new Error('Choose O/L or A/L and the exam year.');
+    const chosenClass = classId ? classes.find(c=>c.classId===classId) : null;
+    if (classId && (dataLoading || dataFailed || !chosenClass || !matchesCohort(chosenClass,details.grade,examType,examYear))) {
+      throw new Error('Select a class matching the student grade and exam year.');
+    }
+    const payload = {
+      ...Object.fromEntries(Object.entries(details).filter(([,v])=>v!=='').map(([k,v])=>[k,k==='academicYear'?Number(v):v])),
+      examType, examYear:Number(examYear),
+      [examType==='OL'?'olYear':'alYear']:Number(examYear),
       instituteId
-    });
-
-    const saved = { ...studentForm, ...result.data.student };
+    };
+    const result = await educationApi.post('/students',payload);
+    if (!result.data.success || !result.data.student?.studentId) throw new Error('Student registration was not confirmed.');
+    const saved = {...payload,...result.data.student};
     setStudentForm({
-      fullName: '',
-      grade: availableGrades[0] || 6,
-      guardianName: '',
-      guardianPhone: '',
-      motherPhone: '',
-      fatherPhone: '',
-      motherName: '',
-      fatherName: '',
-      academicYear: '',
-      olYear: '',
-      alYear: '',
-      studentWhatsApp: '',
-
+      fullName:'', grade:availableGrades[0] || 6,
+      examType:defaultExam(availableGrades[0] || 6), examYear:'', classId:'',
+      guardianName:'', guardianPhone:'', motherPhone:'', fatherPhone:'',
+      motherName:'', fatherName:'', academicYear:'',olYear:'',alYear:'',studentWhatsApp:''
     });
-
-    setSearch('');
-    setPage(1);
-
-    setMessage(
-      `Student registered! ID: ${result.data.student.studentId}`
-    );
+    setSearch('');setPage(1);
+    let enrollmentMessage='';
+    if(classId) {
+      try {
+        const enrolled=await educationApi.post('/enrollments',{instituteId,studentId:saved.studentId,classId});
+        if(!enrolled.data.success)throw new Error('Enrollment not confirmed');
+        enrollmentMessage=' and enrolled in the class';
+      } catch(e) {
+        enrollmentMessage='. Class enrollment not confirmed — check Enrollments before retrying. Do not register the student again';
+      }
+    }
+    setMessage('Student registered'+enrollmentMessage+'! ID: '+saved.studentId);
     await openQr(saved);
   }
 
@@ -337,7 +409,10 @@ export default function EducationDashboard() {
         throw new Error('QR image unavailable. Please retry from the directory.');
       }
       setRecipient(student.guardianPhone || student.motherPhone || student.fatherPhone || student.studentWhatsApp || "");
-      setQr({ student, image: result.data.qrImage });
+      const current = { student, image: result.data.qrImage };
+      try { current.cardImage = await createNamedCard(current); }
+      catch { setMessage('Original QR is available; named card preview could not be generated.'); }
+      setQr(current);
     } catch (err) {
       showError(err);
     } finally {
@@ -346,27 +421,109 @@ export default function EducationDashboard() {
   }
 
   function beginEdit(student) {
+    setTab('Students');
     setQr(null); setScanResult(null); setScanOpen(false);
-    setEdit({studentId: student.studentId, ...Object.fromEntries(studentFields.map(([key]) => [key, student[key] ?? '']))});
+    setEdit({studentId: student.studentId, ...Object.fromEntries(studentFields.map(([key]) => [key, student[key] ?? ''])),
+      olYear:student.olYear ?? (student.examType==='OL'?student.examYear ?? '':''),
+      alYear:student.alYear ?? (student.examType==='AL'?student.examYear ?? '':''),
+      originalExamType:student.examType || ''
+    });
   }
   async function saveEdit() {
-    const {studentId, ...fields} = edit;
+    const {studentId, originalExamType, ...fields} = edit;
     const updates = Object.fromEntries(Object.entries(fields).map(([key,value]) => [key, yearFields.includes(key) ? (value === '' ? null : Number(value)) : key === 'grade' ? Number(value) : value]));
+    const preferred = originalExamType==='AL' && validExamYear(fields.alYear) ? 'AL' :
+      originalExamType==='OL' && validExamYear(fields.olYear) ? 'OL' :
+      Number(fields.grade)>=12 && validExamYear(fields.alYear) ? 'AL' :
+      validExamYear(fields.olYear) ? 'OL' : validExamYear(fields.alYear) ? 'AL' : null;
+    updates.examType=preferred;
+    updates.examYear=preferred ? Number(preferred==='AL'?fields.alYear:fields.olYear) : null;
     await educationApi.patch(`/students/${encodeURIComponent(studentId)}`, {instituteId, ...updates});
     setEdit(null); setMessage('Student details updated. Existing QR remains valid.');
   }
   async function copyQr() {
     try {
-      const bytes = Uint8Array.from(atob(qr.image.split(',')[1]), c => c.charCodeAt(0));
+      const bytes = Uint8Array.from(atob((qr.cardImage || qr.image).split(',')[1]), c => c.charCodeAt(0));
       await navigator.clipboard.write([new ClipboardItem({'image/png': new Blob([bytes], {type:'image/png'})})]);
       setMessage('QR copied. Open WhatsApp, press Ctrl+V and send.');
-    } catch (err) { downloadQr(); setMessage('Clipboard unavailable. QR downloaded; attach it manually in WhatsApp.'); }
+    } catch (err) { if (qr.cardImage) await downloadNamedCard(); else downloadQr(); setMessage('Clipboard unavailable. Download the card and attach it manually in WhatsApp.'); }
   }
   function downloadQr() {
     const link = document.createElement('a');
     link.href = qr.image;
     link.download = `${qr.student.studentId}-QR.png`;
     link.click();
+  }
+
+  async function createNamedCard(current) {
+    try {
+      const source = new Image();
+      source.src = current.image;
+      await source.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = 720;
+      canvas.height = 880;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Card image unavailable.');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 720, 880);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, 720, 130);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 31px Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(cardTitle || 'Student attendance'), 360, 57, 650);
+      ctx.font = '22px Arial, sans-serif';
+      ctx.fillText(cardSubject || 'Student QR Card', 360, 98, 650);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 30px Arial, sans-serif';
+      const name = String(current.student.fullName || 'Student');
+      // Wrap long names, including names with no spaces, without truncating.
+      const lines = [];
+      let line = '';
+      for (const char of name) {
+        if (line && ctx.measureText(line + char).width > 620) {
+          lines.push(line.trim()); line = '';
+        }
+        line += char;
+      }
+      if (line) lines.push(line.trim());
+      const nameSize = Math.min(30, Math.floor(140 / Math.max(1, lines.length)));
+      ctx.font = 'bold ' + nameSize + 'px Arial, sans-serif';
+      lines.forEach((part, index) => ctx.fillText(part, 360, 170 + index * (nameSize + 5), 620));
+      ctx.font = '24px Arial, sans-serif';
+      ctx.fillText(String(current.student.studentId), 360, 340, 620);
+      // Preserve the original QR pixel content and its white quiet zone.
+      ctx.imageSmoothingEnabled = false;
+      const qrSize = Math.min(400, source.naturalWidth || 400);
+      ctx.drawImage(source, (720 - qrSize) / 2, 370 + (400 - qrSize) / 2, qrSize, qrSize);
+      ctx.fillStyle = '#475569';
+      ctx.font = '24px Arial, sans-serif';
+      ctx.fillText('Grade ' + current.student.grade, 360, 783);
+      ctx.font = 'bold 24px Arial, sans-serif';
+      ctx.fillText(examLabel(current.student), 360, 817, 650);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 840, 720, 40);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '18px Arial, sans-serif';
+      ctx.fillText('Powered by SSR Tech Solutions', 360, 866, 650);
+      return canvas.toDataURL('image/png');
+    } catch (err) {
+      throw new Error('Unable to render named QR card: ' + err.message);
+    }
+  }
+  async function downloadNamedCard() {
+    if (!qr) return;
+    const current = qr;
+    try {
+      const image = current.cardImage || await createNamedCard(current);
+      const link = document.createElement('a');
+      link.href = image;
+      link.download = current.student.studentId + '-Student-Card.png';
+      link.click();
+    } catch (err) {
+      showError(err);
+    }
   }
 
   function openWhatsApp() {
@@ -382,11 +539,11 @@ export default function EducationDashboard() {
 
   async function shareQr() {
     try {
-      const bytes = Uint8Array.from(atob(qr.image.split(',')[1]), c => c.charCodeAt(0));
-      const file = new File([bytes], `${qr.student.studentId}-QR.png`, {type:'image/png'});
+      const bytes = Uint8Array.from(atob((qr.cardImage || qr.image).split(',')[1]), c => c.charCodeAt(0));
+      const file = new File([bytes], `${qr.student.studentId}-${qr.cardImage ? 'Student-Card' : 'QR'}.png`, {type:'image/png'});
       if (navigator.canShare?.({files:[file]})) {
         await navigator.share({files:[file], text:`Student ID: ${qr.student.studentId}`});
-      } else { downloadQr(); openWhatsApp(); }
+      } else { if (qr.cardImage) await downloadNamedCard(); else downloadQr(); setMessage('Card downloaded. Open WhatsApp and attach it manually.'); }
     } catch (err) { if (err.name !== 'AbortError') showError(err); }
   }
   async function enrollStudent() {
@@ -416,7 +573,7 @@ export default function EducationDashboard() {
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 text-white">
-        Loading SSR Nexus Education...
+        Loading SSR Tech Solutions...
       </div>
     );
   }
@@ -434,77 +591,44 @@ export default function EducationDashboard() {
 
   return (
     <MotionConfig reducedMotion="user">
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50 to-slate-100 text-slate-900 lg:flex">
-
-      <aside className="bg-gradient-to-b from-slate-950 via-slate-900 to-indigo-950 p-6 text-white lg:sticky lg:top-0 lg:h-screen lg:w-64 lg:shrink-0 shadow-xl">
-        <div className="mb-10">
-          <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500 text-xl font-black shadow-lg shadow-indigo-500/30">S</div>
-          <h1 className="text-2xl font-black tracking-tight">
-            SSR NEXUS
-          </h1>
-          <p className="text-sm font-semibold tracking-widest text-indigo-400">
-            EDUCATION
-          </p>
+    <div className="min-h-screen bg-slate-50 text-slate-900 lg:flex">
+      <aside className="bg-slate-900 text-white p-4 lg:sticky lg:top-0 lg:h-screen lg:w-64 lg:shrink-0 lg:flex lg:flex-col lg:p-5 lg:overflow-y-auto">
+        <div className="mb-4 flex items-center gap-3 lg:mb-9">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-base font-bold tracking-tight">SSR</div>
+          <div className="min-w-0">
+            <h1 className="text-base font-bold leading-tight">SSR Tech Solutions</h1>
+            <p className="mt-1 text-xs text-slate-400">Education management</p>
+          </div>
+          <button onClick={logout} aria-label="Sign out" title="Sign out" className="ml-auto rounded-lg p-2 text-slate-300 hover:bg-slate-800 lg:hidden"><LogOut size={20}/></button>
         </div>
 
-        <nav className="flex flex-wrap gap-2 lg:flex-col">
-          {[
-            'Overview',
-            'Institutes',
-            'Classes',
-            'Students',
-            'Enrollments'
-          ].map(item => (
-            <motion.button
-              whileHover={{ x: 3 }}
-              whileTap={{ scale: 0.98 }}
-              aria-current={tab === item ? "page" : undefined}
-              key={item}
-              onClick={() => {
-                setTab(item); setEdit(null); setScanResult(null); setScanOpen(false); setQr(null);
-                setError('');
-                setMessage('');
-              }}
-              className={`flex items-center gap-3 rounded-xl px-4 py-3 text-left text-sm font-medium transition-colors ${
-                tab === item
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800'
-              }`}
+        <nav aria-label="Education navigation" className="flex gap-1 overflow-x-auto pb-2 lg:flex-col lg:overflow-visible">
+          {navigation.map(({key, label, icon: Icon}) => (
+            <button
+              key={key}
+              disabled={busy || qrBusy}
+              aria-current={tab === key ? 'page' : undefined}
+              onClick={() => goTo(key)}
+              className={`flex shrink-0 items-center gap-3 rounded-lg px-3 py-3 text-left text-sm font-medium transition-colors disabled:opacity-50 ${tab === key ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}
             >
-              <span aria-hidden="true" className="text-lg">{symbols[item]}</span>{item}
-            </motion.button>
+              <Icon size={18} aria-hidden="true" />{label}
+            </button>
           ))}
         </nav>
-
-        <button
-          onClick={logout}
-          className="mt-8 rounded-xl border border-slate-700 px-4 py-3 text-sm text-slate-300 hover:bg-slate-800"
-        >
-          Sign Out
-        </button>
+        <div className="mt-auto hidden border-t border-slate-700 pt-5 lg:block">
+          <p className="truncate text-sm font-semibold">{account.name}</p>
+          <p className="mt-1 text-xs capitalize text-slate-400">{account.role}</p>
+          <button onClick={logout} className="mt-4 flex w-full items-center gap-3 rounded-lg px-2 py-2 text-sm text-slate-300 hover:bg-slate-800"><LogOut size={17}/> Sign out</button>
+        </div>
       </aside>
 
-      <main className="min-w-0 flex-1 p-4 md:p-8">
-
-        <motion.header initial={{ opacity: 0, y: -12 }} animate={{ opacity: 1, y: 0 }} className="mb-8 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <p className="text-sm font-medium text-indigo-600">
-              Education Management System
-            </p>
-            <h2 className="mt-1 text-3xl font-bold">
-              {tab}
-            </h2>
-            <p className="mt-1 text-slate-500">
-              Welcome, {account.name}
-            </p>
+      <main className="min-w-0 flex-1 px-3 py-5 sm:p-6 lg:p-8">
+        <motion.header initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className="mb-6 flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">{pageNames[tab]}</h2>
+            <p className="mt-1 text-sm text-slate-500">Welcome, {account.name}</p>
           </div>
-
-          <div className="rounded-2xl border border-indigo-100 bg-white px-5 py-3 shadow-sm">
-            <p className="font-semibold">{account.name}</p>
-            <p className="text-xs uppercase text-slate-500">
-              {account.role}
-            </p>
-          </div>
+          <button type="button" disabled={busy || qrBusy || dataLoading} onClick={() => {setError('');setRefresh(v=>v+1);}} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"><RefreshCw size={16}/> Refresh</button>
         </motion.header>
 
         {error && (
@@ -519,7 +643,7 @@ export default function EducationDashboard() {
           </div>
         )}
 
-        <section className="mb-6 rounded-2xl bg-white p-5 shadow-sm">
+        <section className="mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <label className="mb-2 block text-sm font-semibold">
             Select Institute
           </label>
@@ -527,6 +651,7 @@ export default function EducationDashboard() {
           <select
             className={inputStyle}
             value={instituteId}
+            disabled={busy || qrBusy}
             onChange={event => changeInstitute(event.target.value)}
           >
             <option value="">Select an institute</option>
@@ -542,55 +667,82 @@ export default function EducationDashboard() {
         <motion.div key={tab} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25 }}>
         {tab === 'Overview' && (
           <>
-            <section className="relative overflow-hidden mb-6 rounded-3xl bg-gradient-to-br from-slate-950 via-indigo-900 to-violet-600 p-8 text-white shadow-xl shadow-indigo-200">
-              <div aria-hidden="true" className="pointer-events-none absolute -right-12 -top-20 h-72 w-72 rounded-full border-[32px] border-white/10" />
-              <p className="relative text-sm font-semibold tracking-widest text-indigo-200">
-                YOUR EDUCATION WORKSPACE
-              </p>
-              <h2 className="mt-3 text-3xl font-bold">
-                Manage your classes smarter.
-              </h2>
-              <p className="mt-3 max-w-xl text-indigo-100">
-                Manage institutes, register students and organize
-                class enrollments from one dashboard.
-              </p>
-
-              <button
-                onClick={() =>
-                  setTab(instituteId ? 'Students' : 'Institutes')
-                }
-                className="mt-6 rounded-xl bg-white px-5 py-3 font-bold text-indigo-700"
-              >
-                {instituteId ? '+ Register Student' : '+ Create Institute'}
-              </button>
+            <section className="mb-5 rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Selected workspace</p>
+                  <h3 className="mt-2 break-words text-xl font-semibold">{selectedInstitute?.name || 'Your education workspace'}</h3>
+                  <p className="mt-1 text-sm text-slate-500">{selectedInstitute ? 'Manage your students, classes and enrollments.' : 'Create or select an institute to begin.'}</p>
+                </div>
+                <button disabled={busy || qrBusy} onClick={() => goTo(instituteId ? 'Register' : 'Institutes')} className={buttonStyle}>{instituteId ? '+ Register Student' : '+ Create Institute'}</button>
+              </div>
             </section>
-
-            <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+            <div className="mb-6 grid grid-cols-2 gap-3 xl:grid-cols-4">
               {[
-                ['My Institutes', institutes.length],
-                ['Classes', classes.length],
-                ['Students', total],
-                ['Loaded Enrollments', enrollments.length]
-              ].map(([label, value], index) => (
-                <motion.div key={label} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: index * 0.07 }} whileHover={{ y: -4 }} className="rounded-2xl border border-indigo-100 bg-white p-6 shadow-sm hover:shadow-lg">
-                  <div aria-hidden="true" className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-50 text-xl text-indigo-600">{["▤", "▥", "♙", "✓"][index]}</div>
+                ['My institutes', institutes.length, Building2, 'Institutes'],
+                ['Classes', classes.length, GraduationCap, 'Classes'],
+                ['Students', total, Users, 'Students'],
+                ['Loaded enrollments', enrollments.length, ClipboardList, 'Enrollments']
+              ].map(([label, value, Icon, target]) => (
+                <button key={label} type="button" disabled={busy || qrBusy} onClick={() => goTo(target)} className="rounded-xl border border-slate-200 bg-white p-4 text-left shadow-sm hover:border-blue-300 sm:p-5">
+                  <div className="mb-4 flex items-center justify-between gap-2"><Icon size={20} className="text-blue-700" aria-hidden="true"/><ChevronRight size={15} className="text-slate-400"/></div>
                   <p className="text-sm text-slate-500">{label}</p>
-                  <p className="mt-3 text-3xl font-bold text-indigo-700">
-                    {value}
-                  </p>
-                </motion.div>
+                  <p className="mt-2 text-3xl font-semibold tabular-nums">{target === 'Institutes' ? value : !instituteId || dataLoading || dataFailed ? '—' : value}</p>
+                </button>
               ))}
             </div>
 
-            <p className="mt-4 text-sm text-slate-500">
-              Class and student statistics apply to the selected
-              institute. Student totals reflect the current search.
-            </p>
+            <div className="grid gap-5 xl:grid-cols-[1.5fr_1fr]">
+              <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
+                <div className="mb-4 flex items-center justify-between gap-3">
+                  <h3 className="font-semibold">Classes by grade</h3>
+                  <button onClick={() => goTo('Classes')} className="text-sm font-medium text-blue-700">View classes</button>
+                </div>
+                {!instituteId ? <p className="text-sm text-slate-500">Select an institute first.</p> : dataLoading ? <p className="text-sm text-slate-500">Loading classes…</p> : dataFailed ? <p className="text-sm text-slate-500">Class data unavailable. Refresh to retry.</p> : (
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    {availableGrades.map(grade => {
+                      const group = classes.filter(c => c.grade === grade && c.status === 'active');
+                      return <button key={grade} onClick={() => {setClassForm(v => ({...v,grade,examType:defaultExam(grade),examYear:''}));goTo('Classes');}} className="rounded-lg border border-slate-200 p-3 text-left hover:border-blue-400">
+                        <p className="font-medium">Grade {grade}</p>
+                        <p className="mt-1 text-xs text-slate-500">{group.length} active {group.length === 1 ? 'class' : 'classes'}</p>
+                      </button>;
+                    })}
+                  </div>
+                )}
+              </section>
+              <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
+                <h3 className="mb-4 font-semibold">Quick actions</h3>
+                {[
+                  ['Attendance', 'Mark attendance', QrCode],
+                  ['Payments', 'Monthly fees', CreditCard],
+                  ['Register', 'Register student', UserPlus],
+                  ['Students', 'Find a student', Users],
+                  ['Enrollments', 'Enroll in a class', ClipboardList],
+                  ['Roster', 'Class student lists / PDF', ClipboardList],
+                  ['Unpaid', 'Unpaid students and arrears', AlertCircle],
+                  ['Analytics', 'Class analytics', BarChart3]
+                ].map(([target,label,Icon]) => <button key={target} onClick={() => goTo(target)} disabled={!instituteId || busy || qrBusy} className="flex w-full items-center gap-3 rounded-lg border-b border-slate-100 py-3 text-left text-sm hover:text-blue-700 disabled:opacity-40"><Icon size={18} className="text-blue-700"/><span className="flex-1">{label}</span><ChevronRight size={16} className="text-slate-400"/></button>)}
+              </section>
+            </div>
+            <p className="mt-4 text-xs text-slate-500">Classes and student totals are for the selected institute. Enrollments show records returned by the API.</p>
           </>
         )}
 
+        {tab === 'Smart Cards' && (
+          <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+            <div className="max-w-sm rounded-xl bg-slate-900 p-6 text-white">
+              <div className="flex items-center justify-between"><span className="text-sm font-semibold">SSR Tech Solutions</span><CreditCard size={22}/></div>
+              <p className="mt-10 text-lg font-semibold">Student Smart Card</p>
+              <p className="mt-2 text-xs text-slate-300">Education</p>
+            </div>
+            <h3 className="mt-5 text-xl font-semibold">Student Smart Card</h3>
+            <p className="mt-2 text-2xl font-semibold">LKR 350 <span className="text-sm font-normal text-slate-500">per card</span></p>
+            <p className="mt-3 text-sm text-slate-500">Card ordering is not connected yet.</p>
+          </section>
+        )}
+
         {tab === 'Institutes' && (
-          <section className="rounded-2xl border border-indigo-100 bg-white p-6 shadow-sm">
+          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
             <h3 className="mb-5 text-xl font-bold">Create Institute</h3>
 
             <form
@@ -658,15 +810,21 @@ export default function EducationDashboard() {
         )}
 
         {!instituteId &&
-          ['Classes', 'Students', 'Enrollments'].includes(tab) && (
+          ['Classes', 'Students', 'Register', 'Scanner', 'Attendance', 'Payments', 'Unpaid', 'Analytics', 'Roster', 'Enrollments'].includes(tab) && (
             <div className="rounded-2xl bg-white p-8 text-center">
               Create or select an institute first.
             </div>
           )}
 
+        {tab === 'Attendance' && instituteId && <AttendancePanel key={instituteId} instituteId={instituteId} classes={classes} logout={logout}/>}
+        {tab === 'Payments' && instituteId && <MonthlyFeesPanel key={instituteId} instituteId={instituteId} classes={classes} logout={logout}/>}
+        {tab === 'Unpaid' && instituteId && <UnpaidStudentsPanel key={instituteId} instituteId={instituteId} instituteName={selectedInstitute?.name} classes={classes} logout={logout}/>}
+        {tab === 'Analytics' && instituteId && <ClassAnalyticsPanel key={instituteId} instituteId={instituteId} classes={classes} logout={logout}/>}
+        {tab === 'Roster' && instituteId && <ClassRosterPanel key={instituteId} instituteId={instituteId} instituteName={selectedInstitute?.name} teacherName={account?.name} classes={classes} initialClassId={rosterClassId} logout={logout}/>}
         {tab === 'Classes' && instituteId && (
-          <section className="rounded-2xl border border-indigo-100 bg-white p-6 shadow-sm">
-            <h3 className="mb-5 text-xl font-bold">Create Class</h3>
+          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+            <h3 className="mb-2 text-xl font-semibold">Create Class</h3>
+            <p className="mb-5 text-sm text-slate-500">Choose the grade, exam type and exam year for each batch, then set the monthly fee.</p>
 
             <form
               className="grid gap-4 md:grid-cols-2"
@@ -675,7 +833,7 @@ export default function EducationDashboard() {
               {[
                 ['name', 'Class Name', 150],
                 ['subject', 'Subject', 100],
-                ['batch', 'Batch', 100]
+                ['batch', 'Batch Name (e.g. Main)', 86]
               ].map(([key, placeholder, maxLength]) => (
                 <input
                   key={key}
@@ -699,7 +857,9 @@ export default function EducationDashboard() {
                 onChange={event =>
                   setClassForm({
                     ...classForm,
-                    grade: Number(event.target.value)
+                    grade: Number(event.target.value),
+                    examType: defaultExam(event.target.value),
+                    examYear: ''
                   })
                 }
               >
@@ -707,6 +867,15 @@ export default function EducationDashboard() {
                   <option key={grade} value={grade}>Grade {grade}</option>
                 ))}
               </select>
+
+              <label className="text-sm font-medium">Exam type
+                <select className={inputStyle} value={classForm.examType} onChange={e=>setClassForm(v=>({...v,examType:e.target.value,examYear:''}))}>
+                  <option value="OL">G.C.E. O/L</option><option value="AL">G.C.E. A/L</option>
+                </select>
+              </label>
+              <label className="text-sm font-medium">Exam year
+                <input required className={inputStyle} type="number" min="2000" max="2100" step="1" placeholder="e.g. 2027" value={classForm.examYear} onChange={e=>setClassForm(v=>({...v,examYear:e.target.value}))}/>
+              </label>
 
               <input
                 required
@@ -745,24 +914,25 @@ export default function EducationDashboard() {
             </form>
 
             <div className="mt-8 grid gap-4 md:grid-cols-2">
-              {classes.map(item => (
+              {(!dataLoading && !dataFailed ? classes : []).map(item => (
                 <div key={item.classId} className="rounded-xl border border-slate-200 p-5">
                   <p className="text-lg font-bold">{item.name}</p>
                   <p className="text-sm text-slate-500">
-                    Grade {item.grade} · {item.subject}
+                    Grade {item.grade} · {item.subject} · {item.batch || 'Batch not recorded'}
                   </p>
-                  <p className="mt-2 font-semibold text-indigo-600">
-                    LKR {(item.monthlyFeeCents / 100).toLocaleString()}
+                  <p className="mt-2 font-semibold text-blue-600">
+                    LKR {Number.isFinite(item.monthlyFeeCents) ? (item.monthlyFeeCents / 100).toLocaleString('en-LK', {maximumFractionDigits:2}) : '—'} / month
                   </p>
+                  {item.status==='active' && <button type="button" className="mt-4 rounded-lg border px-3 py-2 text-sm font-semibold text-blue-700" onClick={()=>{setRosterClassId(item.classId);goTo('Roster');}}>Student list / PDF</button>}
                 </div>
               ))}
             </div>
           </section>
         )}
 
-        {tab === 'Students' && instituteId && (
+        {tab === 'Register' && instituteId && (
           <>
-            <section className="mb-6 rounded-2xl border border-indigo-100 bg-white p-6 shadow-sm">
+            <section className="mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
               <h3 className="mb-5 text-xl font-bold">
                 Register New Student
               </h3>
@@ -791,7 +961,9 @@ export default function EducationDashboard() {
                   onChange={event =>
                     setStudentForm({
                       ...studentForm,
-                      grade: Number(event.target.value)
+                      grade: Number(event.target.value),
+                      examType: defaultExam(event.target.value),
+                      examYear: '', classId: ''
                     })
                   }
                 >
@@ -800,6 +972,21 @@ export default function EducationDashboard() {
                   ))}
                 </select>
 
+                <label className="text-sm font-medium">Exam type
+                  <select className={inputStyle} value={studentForm.examType} onChange={e=>setStudentForm(v=>({...v,examType:e.target.value,examYear:'',classId:''}))}>
+                    <option value="OL">G.C.E. O/L</option><option value="AL">G.C.E. A/L</option>
+                  </select>
+                </label>
+                <label className="text-sm font-medium">Exam year
+                  <input required className={inputStyle} type="number" min="2000" max="2100" step="1" placeholder="e.g. 2027" value={studentForm.examYear} onChange={e=>setStudentForm(v=>({...v,examYear:e.target.value,classId:''}))}/>
+                </label>
+                <label className="text-sm font-medium md:col-span-2">Enroll in a class (optional)
+                  <select className={inputStyle} value={studentForm.classId} disabled={!validExamYear(studentForm.examYear)||dataLoading||dataFailed} onChange={e=>setStudentForm(v=>({...v,classId:e.target.value}))}>
+                    <option value="">Register only — enroll later</option>
+                    {classes.filter(c=>matchesCohort(c,studentForm.grade,studentForm.examType,studentForm.examYear)).map(c=><option key={c.classId} value={c.classId}>{classLabel(c)}</option>)}
+                  </select>
+                  <span className="mt-1 block text-xs text-slate-500">Shows matching grade and exam batch, plus older classes without an exam batch.</span>
+                </label>
                 <input
                   maxLength={150}
                   className={inputStyle}
@@ -832,7 +1019,7 @@ export default function EducationDashboard() {
                   ['motherName','Mother Name','text'], ['motherPhone','Mother Phone','tel'],
                   ['fatherName','Father Name','text'], ['fatherPhone','Father Phone','tel'],
                   ['studentWhatsApp','Student WhatsApp (optional)','tel'],
-                  ['academicYear','Academic Year','number'], ['olYear','O/L Exam Year','number'], ['alYear','A/L Exam Year','number']
+                  ['academicYear','Academic Year','number']
                 ].map(([key,label,type]) => <label key={key} className="text-sm font-medium">{label}<input className={inputStyle} type={type} min={type === 'number' ? 2000 : undefined} max={type === 'number' ? 2100 : undefined} value={studentForm[key]} onChange={e => setStudentForm(prev => ({...prev,[key]:e.target.value}))} /></label>)}
                 <button disabled={busy} className={buttonStyle}>
                   {busy ? 'Saving...' : 'Register Student'}
@@ -840,34 +1027,50 @@ export default function EducationDashboard() {
               </form>
             </section>
 
-            <section className="mb-6 rounded-2xl bg-white p-6 shadow-sm">
-              <h3 className="mb-4 text-xl font-bold">Scan Student QR</h3>
+          </>
+        )}
+        {tab === 'Scanner' && instituteId && (
+          <section className="mb-6 rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
+              <h3 className="mb-2 text-xl font-semibold">Scan Student QR</h3>
+              <p className="mb-4 text-sm text-slate-500">Use your camera to verify a student. This does not mark attendance or payments.</p>
               <button className={buttonStyle} onClick={() => {setQr(null);setEdit(null);setScanResult(null);setError('');setScanOpen(v=>!v);}}>{scanOpen ? 'Stop Camera' : 'Open Camera'}</button>
               <div id="student-camera" className="mt-4 max-w-md" />
               {scanResult && <div className="mt-4 rounded-xl bg-emerald-50 p-4"><h3 className="font-bold">{scanResult.fullName} — {scanResult.studentId}</h3><p>Valid student QR</p><dl className="mt-4 grid gap-3 md:grid-cols-2">{studentFields.map(([key,label]) => <div key={key}><dt className="text-sm text-slate-500">{label}</dt><dd>{scanResult[key] ?? 'Not provided'}</dd></div>)}</dl><button className={buttonStyle} onClick={()=>beginEdit(scanResult)}>Edit Student</button> <button onClick={()=>setScanResult(null)}>Close</button></div>}
             </section>
-            {edit && <section className="mb-6 rounded-2xl bg-white p-6 shadow-sm"><h3 className="mb-4 text-xl font-bold">Edit Student — {edit.studentId}</h3><form className="grid gap-4 md:grid-cols-2" onSubmit={event=>submit(event,saveEdit)}>{studentFields.map(([key,label])=><label key={key}>{label}{key==='grade'?<select className={inputStyle} value={edit[key]} onChange={e=>setEdit(prev=>({...prev,[key]:Number(e.target.value)}))}>{availableGrades.map(g=><option key={g} value={g}>{g}</option>)}</select>:<input className={inputStyle} required={key==='fullName'} type={yearFields.includes(key)?'number':'text'} min={yearFields.includes(key)?2000:undefined} max={yearFields.includes(key)?2100:undefined} value={edit[key]} onChange={e=>setEdit(prev=>({...prev,[key]:e.target.value}))}/>}</label>)}<button disabled={busy} className={buttonStyle}>Save Changes</button><button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancel</button></form></section>}
+        )}
+        {['Students', 'Register'].includes(tab) && instituteId && (
+          <>
+            {edit && <section className="mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6"><h3 className="mb-4 text-xl font-bold">Edit Student — {edit.studentId}</h3><form className="grid gap-4 md:grid-cols-2" onSubmit={event=>submit(event,saveEdit)}>{studentFields.map(([key,label])=><label key={key}>{label}{key==='grade'?<select className={inputStyle} value={edit[key]} onChange={e=>setEdit(prev=>({...prev,[key]:Number(e.target.value)}))}>{availableGrades.map(g=><option key={g} value={g}>{g}</option>)}</select>:<input className={inputStyle} required={key==='fullName'} type={yearFields.includes(key)?'number':'text'} min={yearFields.includes(key)?2000:undefined} max={yearFields.includes(key)?2100:undefined} value={edit[key]} onChange={e=>setEdit(prev=>({...prev,[key]:e.target.value}))}/>}</label>)}<button disabled={busy} className={buttonStyle}>Save Changes</button><button type="button" disabled={busy} onClick={()=>setEdit(null)}>Cancel</button></form></section>}
             {qr && (
-              <section className="mb-6 rounded-2xl border border-indigo-100 bg-white p-6 shadow-sm">
+              <section className="mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
                 <h3 className="text-xl font-bold">Student QR Card</h3>
-                <p>{qr.student.fullName} - {qr.student.studentId}</p>
-                <img src={qr.image} alt="Student QR code" className="my-4 h-48 w-48 object-contain" />
+                {qr.cardImage ? <img src={qr.cardImage} alt="Named student QR card" className="my-4 w-full max-w-xs rounded-xl border border-slate-200"/> : <div className="my-4 max-w-xs overflow-hidden rounded-xl border border-slate-200 text-center">
+                  <div className="bg-slate-900 p-4 text-white"><p className="break-words text-lg font-bold">{cardTitle || 'Student attendance'}</p><p className="text-sm text-slate-300">{cardSubject || 'Student QR Card'}</p></div>
+                  <div className="p-4"><p className="break-words text-lg font-semibold">{qr.student.fullName}</p><p className="text-sm text-slate-500">{qr.student.studentId}</p><img src={qr.image} alt="Student QR code" className="mx-auto my-3 h-48 w-48 object-contain"/><p className="font-semibold">{examLabel(qr.student) || 'Exam year not recorded'}</p><p className="text-sm text-slate-500">Grade {qr.student.grade}</p></div>
+                  <div className="bg-slate-900 p-3 text-xs text-white">Powered by SSR Tech Solutions</div>
+                </div>}
                 <label className="block mb-3">WhatsApp recipient<select className={inputStyle} value={recipient} onChange={e=>setRecipient(e.target.value)}>{[['Guardian',qr.student.guardianPhone],['Mother',qr.student.motherPhone],['Father',qr.student.fatherPhone],['Student',qr.student.studentWhatsApp]].filter(([,v])=>v).map(([label,v])=><option key={label} value={v}>{label}: {v}</option>)}</select></label>
                 <div className="flex flex-wrap gap-3">
-                  <button type="button" className={buttonStyle} onClick={shareQr}>Share QR Image</button>
-                  <button type="button" className={buttonStyle} onClick={copyQr}>Copy QR Image</button>
-                  <button type="button" className={buttonStyle} onClick={downloadQr}>Download QR</button>
+                  <button type="button" className={buttonStyle} onClick={shareQr}>Share Card Image</button>
+                  <button type="button" className={buttonStyle} onClick={copyQr}>Copy Card Image</button>
+                  <button type="button" className={buttonStyle} onClick={downloadQr}>Download Original QR</button>
+                  <button type="button" className={buttonStyle} onClick={downloadNamedCard}>Download Named Card</button>
                   <button type="button" className="rounded-xl bg-emerald-700 px-5 py-3 font-semibold text-white" onClick={openWhatsApp}>Open WhatsApp</button>
                   <button type="button" className="rounded-xl border px-4" onClick={() => setQr(null)}>Close</button>
                 </div>
-                <p className="mt-3 text-sm text-slate-500">Copy QR Image, then Open WhatsApp and press Ctrl+V to attach. Share QR Image opens the device share menu if supported. Otherwise download and attach the PNG in the selected WhatsApp chat. Verify the recipient before sending.</p>
+                <p className="mt-3 text-sm text-slate-500">Copy Card Image, then Open WhatsApp and press Ctrl+V to attach. Share Card Image opens the device share menu if supported. Otherwise download and attach the PNG in the selected WhatsApp chat. Verify the recipient before sending.</p>
               </section>
             )}
-            <section className="rounded-2xl border border-indigo-100 bg-white p-6 shadow-sm">
-              <h3 className="mb-4 text-xl font-bold">
-                Student Directory ({total})
-              </h3>
-
+          </>
+        )}
+        {tab === 'Students' && instituteId && (
+          <>
+            <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <h3 className="text-xl font-semibold">Student Directory ({dataLoading || dataFailed ? '—' : total})</h3>
+                <div className="flex flex-wrap gap-2"><button type="button" onClick={()=>{setRosterClassId('all');goTo('Roster');}} disabled={busy||qrBusy} className="rounded-lg border px-4 py-3 text-sm font-semibold text-blue-700">Student Details PDF</button><button onClick={() => goTo('Register')} disabled={busy || qrBusy} className={buttonStyle}>+ Register Student</button></div>
+              </div>
+              {dataLoading && <p className="mb-3 text-sm text-slate-500">Loading student records…</p>}
               <input
                 className={inputStyle}
                 placeholder="Search by name or student ID..."
@@ -881,35 +1084,36 @@ export default function EducationDashboard() {
               />
 
               <div className="mt-5 overflow-x-auto">
-                <table className="w-full text-left text-sm">
+                <table className="w-full min-w-[620px] text-left text-sm">
                   <thead className="bg-slate-100 text-slate-600">
                     <tr>
-                      {['Student ID', 'Name', 'Grade', 'Status', 'QR Code'].map(label => (
+                      {['Student ID', 'Name', 'Grade', 'Exam year', 'Status', 'QR Code'].map(label => (
                         <th key={label} className="p-4">{label}</th>
                       ))}
                     </tr>
                   </thead>
 
                   <tbody>
-                    {students.map(student => (
-                      <tr key={student.studentId} className="border-b border-slate-100 transition-colors hover:bg-indigo-50/50">
-                        <td className="p-4 font-semibold text-indigo-600">
+                    {(!dataLoading && !dataFailed ? students : []).map(student => (
+                      <tr key={student.studentId} className="border-b border-slate-100 transition-colors hover:bg-blue-50/50">
+                        <td className="p-4 font-semibold text-blue-600">
                           {student.studentId}
                         </td>
                         <td className="p-4">{student.fullName}</td>
                         <td className="p-4">{student.grade}</td>
-                        <td className="p-4">{student.status}</td>
+                        <td className="p-4">{studentExamLabel(student) || 'Not recorded'}</td>
+                        <td className="p-4"><span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-medium capitalize">{student.status}</span></td>
 <td className="p-4">
-  <button type="button" disabled={qrBusy || student.status !== 'active'}
-    className="rounded-lg bg-indigo-600 px-3 py-2 text-white disabled:opacity-40"
-    onClick={() => openQr(student)}>View QR</button> <button type="button" className="rounded-lg border px-3 py-2" onClick={()=>beginEdit(student)}>Edit</button>
+  <button type="button" disabled={busy || qrBusy || student.status !== 'active'}
+    className="rounded-lg bg-blue-600 px-3 py-2 text-white disabled:opacity-40"
+    onClick={() => openQr(student)}>View QR</button> <button type="button" disabled={busy || qrBusy} className="rounded-lg border px-3 py-2 disabled:opacity-50" onClick={()=>beginEdit(student)}>Edit</button>
 </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
 
-                {!students.length && (
+                {!dataLoading && !dataFailed && !students.length && (
                   <p className="p-6 text-center text-slate-500">
                     No students found.
                   </p>
@@ -918,7 +1122,7 @@ export default function EducationDashboard() {
 
               <div className="mt-5 flex items-center justify-between gap-3">
                 <button
-                  disabled={page <= 1}
+                  disabled={dataLoading || dataFailed || page <= 1}
                   className="rounded-lg border px-4 py-2 disabled:opacity-40"
                   onClick={() => setPage(value => value - 1)}
                 >
@@ -930,7 +1134,7 @@ export default function EducationDashboard() {
                 </span>
 
                 <button
-                  disabled={page >= totalPages}
+                  disabled={dataLoading || dataFailed || page >= totalPages}
                   className="rounded-lg border px-4 py-2 disabled:opacity-40"
                   onClick={() => setPage(value => value + 1)}
                 >
@@ -942,7 +1146,7 @@ export default function EducationDashboard() {
         )}
 
         {tab === 'Enrollments' && instituteId && (
-          <section className="rounded-2xl border border-indigo-100 bg-white p-6 shadow-sm">
+          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
             <h3 className="mb-5 text-xl font-bold">
               Enroll Student in Class
             </h3>
@@ -995,13 +1199,13 @@ export default function EducationDashboard() {
                 <option value="">Select Class</option>
                 {matchingClasses.map(item => (
                   <option key={item.classId} value={item.classId}>
-                    {item.name} - Grade {item.grade}
+                    {classLabel(item)}
                   </option>
                 ))}
               </select>
 
               <button
-                disabled={busy || !enrollmentForm.studentId || !enrollmentForm.classId}
+                disabled={busy || dataLoading || dataFailed || !enrollmentForm.studentId || !enrollmentForm.classId}
                 className={buttonStyle}
               >
                 Enroll Student
@@ -1010,13 +1214,13 @@ export default function EducationDashboard() {
 
             <h3 className="mb-4 mt-8 font-bold">Recent Enrollments</h3>
 
-            {enrollments.map(item => (
+            {(!dataLoading && !dataFailed ? enrollments : []).map(item => (
               <div key={item.enrollmentId} className="mb-3 rounded-xl border border-slate-200 p-4">
                 <p className="font-semibold">
                   {students.find(student => student.studentId === item.studentId)?.fullName || item.studentId}
                 </p>
                 <p className="text-sm text-slate-500">
-                  {classes.find(entry => entry.classId === item.classId)?.name || item.classId}
+                  {classes.find(entry => entry.classId === item.classId) ? classLabel(classes.find(entry => entry.classId === item.classId)) : item.classId}
                 </p>
               </div>
             ))}
@@ -1025,7 +1229,7 @@ export default function EducationDashboard() {
 
         </motion.div>
         <footer className="mt-10 text-center text-xs text-slate-400">
-          SSR Nexus Education · SSR Tech Solutions
+          SSR Tech Solutions
         </footer>
       </main>
     </div>

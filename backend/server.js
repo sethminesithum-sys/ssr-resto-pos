@@ -1,4 +1,4 @@
-const express = require('express');
+﻿const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
 const nodemailer = require('nodemailer');
@@ -686,6 +686,33 @@ if (educationConnection.name !== expectedEducationDB) {
                 getEducationAccountModel(educationConnection);
 
             await EducationAccount.init();
+            // Super Admin - Education Accounts API
+app.get('/api/admin/education/accounts', async (req, res) => {
+    try {
+        const accounts = await EducationAccount.find({})
+            .select(
+                'accountId accountType name email phone instituteName instituteIds status createdAt'
+            )
+            .sort({ createdAt: -1 })
+            .lean();
+
+        res.set('Cache-Control', 'no-store');
+
+        return res.json({
+            success: true,
+            count: accounts.length,
+            data: accounts
+        });
+
+    } catch (error) {
+        console.error('Admin education accounts failed:', error.name);
+
+        return res.status(500).json({
+            success: false,
+            error: 'Unable to load education accounts'
+        });
+    }
+});
 
             app.use(
                 '/api/education/auth',
@@ -755,6 +782,16 @@ app.use(
 );
 
 console.log('EDUCATION ATTENDANCE API READY');
+const createMonthlyFeeRoutes = require(
+    './modules/education/routes/monthlyFeeRoutes.cjs'
+);
+
+app.use(
+    '/api/education/fees',
+    createMonthlyFeeRoutes(educationConnection)
+);
+
+console.log('EDUCATION MONTHLY FEES API READY');
 }
 }
         app.listen(PORT, HOST, () => {
