@@ -45,77 +45,131 @@ module.exports = function createAttendanceRoutes(connection) {
         value.trim().length > 0 &&
         value.length <= 150;
 
-    // QR Attendance
-    router.post('/scan', async (req, res) => {
+    async function attendanceContext(req, res, instituteId, sessionId) {
+        const institute = await Institute.findOne({
+            instituteId: instituteId.trim(),
+            teacherId: req.educationAccount.accountId,
+            status: 'active'
+        });
+
+        if (!institute) {
+            res.status(404).json({
+                success: false,
+                error: 'Institute not found.'
+            });
+            return null;
+        }
+
+        const session = await ClassSession.findOne({
+            instituteId: institute.instituteId,
+            sessionId: sessionId.trim(),
+            status: 'active'
+        });
+
+        if (!session) {
+            res.status(400).json({
+                success: false,
+                error: 'No active class session.'
+            });
+            return null;
+        }
+
+        const selectedClass = await Class.findOne({
+            instituteId: institute.instituteId,
+            classId: session.classId,
+            status: 'active'
+        });
+
+        if (!selectedClass) {
+            res.status(404).json({
+                success: false,
+                error: 'Class not found.'
+            });
+            return null;
+        }
+
+        return { institute, session, selectedClass };
+    }
+
+    // Minimal, authorized roster for the active class session. No QR tokens
+    // or guardian contact details are returned.
+    router.get('/roster', async (req, res) => {
+        try {
+            const { instituteId, sessionId } = req.query || {};
+            if (!validId(instituteId) || !validId(sessionId)) {
+                return res.status(400).json({ success: false, error: 'Choose an active session.' });
+            }
+            const ctx = await attendanceContext(req, res, instituteId, sessionId);
+            if (!ctx) return;
+            const { institute, session } = ctx;
+            const scope = { instituteId: institute.instituteId, classId: session.classId };
+            const enrollments = await Enrollment.find({ ...scope, status: 'active' })
+                .select('studentId -_id').limit(5001).lean();
+            if (enrollments.length > 5000) {
+                return res.status(413).json({ success: false, error: 'Class roster exceeds 5000 enrollments.' });
+            }
+            const ids = [...new Set(enrollments.map(e => e.studentId))];
+            const [students, records] = await Promise.all([
+                Student.find({ instituteId: scope.instituteId, studentId: { $in: ids }, status: 'active' })
+                    .select('studentId fullName grade -_id').sort({ fullName: 1, studentId: 1 }).lean(),
+                Attendance.find({ ...scope, sessionId: session.sessionId, studentId: { $in: ids } })
+                    .select('studentId status -_id').limit(5001).lean()
+            ]);
+            if (records.length > 5000) {
+                return res.status(413).json({ success: false, error: 'Too many attendance records. Contact support.' });
+            }
+            const marked = new Map(records.map(r => [r.studentId, r.status || 'recorded']));
+            return res.json({
+                success: true, sessionId: session.sessionId, classId: session.classId,
+                rows: students.map(s => ({
+                    studentId: s.studentId, fullName: s.fullName, grade: s.grade,
+                    attendanceStatus: marked.get(s.studentId) || null
+                }))
+            });
+        } catch (error) {
+            console.error('Attendance roster failed:', error.name);
+            return res.status(500).json({ success: false, error: 'Unable to load class roster.' });
+        }
+    });
+
+    // Both methods share the same institute, class, enrollment and
+    // duplicate checks. The client cannot choose the stored method.
+    const markAttendance = method => async (req, res) => {
 
         try {
 
             const {
                 instituteId,
                 sessionId,
-                qrToken
+                qrToken,
+                studentId
             } = req.body || {};
 
             if (
                 !validId(instituteId) ||
                 !validId(sessionId) ||
-                !validId(qrToken)
+                !validId(method === 'manual' ? studentId : qrToken)
             ) {
                 return res.status(400).json({
                     success: false,
-                    error: 'Invalid QR attendance details.'
+                    error: 'Invalid attendance details.'
                 });
             }
 
-            const institute = await Institute.findOne({
-                instituteId: instituteId.trim(),
-                teacherId: req.educationAccount.accountId,
-                status: 'active'
-            });
-
-            if (!institute) {
-                return res.status(404).json({
-                    success: false,
-                    error: 'Institute not found.'
-                });
-            }
-
-            const session = await ClassSession.findOne({
-                instituteId: institute.instituteId,
-                sessionId: sessionId.trim(),
-                status: 'active'
-            });
-
-            if (!session) {
-                return res.status(400).json({
-                    success: false,
-                    error: 'No active class session.'
-                });
-            }
-
-            const selectedClass = await Class.findOne({
-                instituteId: institute.instituteId,
-                classId: session.classId,
-                status: 'active'
-            });
-
-            if (!selectedClass) {
-                return res.status(404).json({
-                    success: false,
-                    error: 'Class not found.'
-                });
-            }
+            const ctx = await attendanceContext(req, res, instituteId, sessionId);
+            if (!ctx) return;
+            const { institute, session, selectedClass } = ctx;
 
             const student = await Student.findOne({
                 instituteId: institute.instituteId,
-                qrToken: qrToken.trim(),
+                ...(method === 'manual' ? { studentId: studentId.trim() } : { qrToken: qrToken.trim() }),
                 status: 'active'
             });
 
             if (!student) {
                 return res.status(404).json({
                     success: false,
-                    error: 'Invalid student QR code.'
+                    error: method === 'manual' ? 'Active student not found.' : 'Invalid student QR code.'
                 });
             }
 
@@ -168,7 +222,7 @@ module.exports = function createAttendanceRoutes(connection) {
                     ...attendanceFilter,
                     attendanceDate: session.sessionDate,
                     status: 'present',
-                    method: 'qr',
+                    method,
                     markedBy: req.educationAccount.accountId,
                     smsStatus: 'not_requested'
                 });
@@ -205,7 +259,7 @@ module.exports = function createAttendanceRoutes(connection) {
         } catch (error) {
 
             console.error(
-                'QR attendance failed:',
+                'Attendance failed:',
                 error.name
             );
 
@@ -214,7 +268,10 @@ module.exports = function createAttendanceRoutes(connection) {
                 error: 'Unable to mark attendance.'
             });
         }
-    });
+    };
+
+    router.post('/scan', markAttendance('qr'));
+    router.post('/manual', markAttendance('manual'));
 
     return router;
 };
