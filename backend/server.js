@@ -797,6 +797,7 @@ app.use(
 console.log('EDUCATION MONTHLY FEES API READY');
 }
 }
+        require('./educationFrontend.cjs')(app);
         app.listen(PORT, HOST, () => {
             console.log(`Backend running on ${HOST}:${PORT}`);
         });
