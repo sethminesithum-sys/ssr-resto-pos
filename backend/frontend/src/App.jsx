@@ -1,3 +1,4 @@
+import ClothingQuickLinks from './ClothingQuickLinks';
 import React, { useEffect, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 
@@ -159,8 +160,8 @@ function App() {
         />
 
         {/* 🚀 Master Admin Panel Route */}
-        <Route path="/admin" element={<AdminPanel />} />
-        <Route path="/super-admin" element={<SuperAdmin />} />
+        <Route path="/admin" element={<><ClothingQuickLinks admin /><AdminPanel /></>} />
+        <Route path="/super-admin" element={<><ClothingQuickLinks admin /><SuperAdmin /></>} />
         {/* Education Module Routes */}
 <Route
   path="/education/register"

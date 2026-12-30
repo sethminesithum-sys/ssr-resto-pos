@@ -1,0 +1,16 @@
+{
+  "name": "ssr-clothing-pos",
+  "version": "2.0.0",
+  "description": "Clothing POS Windows client",
+  "author": "SSR Tech Solutions",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --x64 --config build-config.json"
+  },
+  "devDependencies": {
+    "electron": "45.8.3",
+    "electron-builder": "26.18.0"
+  }
+}

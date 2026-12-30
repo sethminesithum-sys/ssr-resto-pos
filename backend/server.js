@@ -797,6 +797,15 @@ app.use(
 console.log('EDUCATION MONTHLY FEES API READY');
 }
 }
+        // SSR CLOTHING MODULE: isolated mount
+        if (process.env.CLOTHING_ENABLED === 'true') {
+            try {
+                await require('./modules/clothing/index.cjs')(app);
+            } catch (clothingError) {
+                // Never stop the existing POS/Education server if clothing is not configured.
+                console.error('Clothing module not started:', clothingError.name);
+            }
+        }
         require('./educationFrontend.cjs')(app);
         app.listen(PORT, HOST, () => {
             console.log(`Backend running on ${HOST}:${PORT}`);
